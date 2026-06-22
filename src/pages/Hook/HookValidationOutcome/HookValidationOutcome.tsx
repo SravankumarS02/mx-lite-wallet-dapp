@@ -1,10 +1,6 @@
 import { useSelector } from 'react-redux';
 import { Navigate, useLocation } from 'react-router-dom';
-import {
-  useReplyToDapp,
-  useRedirectPathname,
-  useSignWithRedirect
-} from 'hooks';
+import { useReplyToDapp, useRedirectPathname } from 'hooks';
 import {
   useGetAccount,
   getAccountProvider,

@@ -12,6 +12,7 @@ export const sharedNetworks: NetworkType[] = [
     sampleAuthenticatedDomains: ['https://devnet-api.multiversx.com'],
     sovereignContractAddress: '',
     walletAddress: 'https://devnet-wallet.multiversx.com',
+    faucet: true,
     hasSovereignTransfer: true
   },
   {

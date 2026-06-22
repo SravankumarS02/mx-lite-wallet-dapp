@@ -1,6 +1,7 @@
 export * from './interface';
 export * from './tokens';
 export * from './useBooleanStateToggle';
+export * from './useDrwaTokenCheck';
 export * from './useIsWebProvider';
 export * from './useLogout';
 export * from './useRedirectPathname';

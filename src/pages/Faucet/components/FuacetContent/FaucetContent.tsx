@@ -11,7 +11,7 @@ import { FaucetSuccess } from '../FaucetSuccess';
 
 export const FaucetContent = () => {
   const ref = useRef(null);
-  const [getFunds, { isSuccess }] = useRequestFundsMutation();
+  const [getFunds, { isLoading, isSuccess }] = useRequestFundsMutation();
   const [fundsReceived, setFundsReceived] = useState(false);
   const [requestFailed, setRequestFailed] = useState('');
   const { websocketEvent } = useGetAccountInfo();
@@ -24,6 +24,8 @@ export const FaucetContent = () => {
   }, [isSuccess, fundsReceived, websocketEvent]);
 
   const handleRequestClick = async (captcha: string) => {
+    setRequestFailed('');
+
     const response = await getFunds(captcha);
 
     if ('error' in response) {
@@ -31,9 +33,11 @@ export const FaucetContent = () => {
         (response.error as any).data.message ||
           'The faucet is available once every 24 hours.'
       );
+
+      return;
     }
 
-    if (ref.current !== null) {
+    if (ref.current !== null && 'data' in response) {
       setFundsReceived(true);
     }
   };
@@ -55,7 +59,11 @@ export const FaucetContent = () => {
   return (
     <div ref={ref} className='flex flex-col flex-grow'>
       {showFaucetScreen ? (
-        <FaucetScreen settings={settings} onRequestClick={handleRequestClick} />
+        <FaucetScreen
+          settings={settings}
+          onRequestClick={handleRequestClick}
+          isLoading={isLoading}
+        />
       ) : (
         <FaucetSuccess token={settings.token} />
       )}

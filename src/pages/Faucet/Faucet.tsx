@@ -5,16 +5,12 @@ import { DataTestIdsEnum } from 'localConstants';
 import { RouteNamesEnum } from 'localConstants/routes';
 import { RootState } from 'redux/store';
 import { FaucetContent } from './components/FuacetContent/FaucetContent';
-const sitekey = import.meta.env.VITE_APP_GOOGLE_RECAPTCHA_KEY;
-
-const hasFaucet = import.meta.env.VITE_APP_MSW === 'true' || Boolean(sitekey);
 
 export const Faucet = () => {
   const navigate = useNavigate();
   const { activeNetwork } = useSelector((state: RootState) => state.network);
 
-  if (!hasFaucet || !activeNetwork.faucet) {
-    // Faucet does not work without google recaptcha key, unless recaptchaBypass is specified (sovereign)
+  if (!activeNetwork.faucet) {
     return <Navigate to={RouteNamesEnum.dashboard} />;
   }
 
