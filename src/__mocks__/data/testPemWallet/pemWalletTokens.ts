@@ -47,6 +47,11 @@ export const pemWalletTokens = [
     transfersLastUpdatedAt: 1718721026,
     accounts: 262,
     accountsLastUpdatedAt: 1718723230,
+    drwa: {
+      regulated: true,
+      policyId: 'drwa-demo-policy',
+      globalPause: false
+    },
     canUpgrade: true,
     canMint: false,
     canBurn: false,

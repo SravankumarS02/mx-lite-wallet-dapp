@@ -1,5 +1,6 @@
 import { useFormik } from 'formik';
-import { object, string } from 'yup';
+import { useSelector } from 'react-redux';
+import { boolean, object, string } from 'yup';
 import { useSendTransactions } from 'hooks';
 import {
   Address,
@@ -10,12 +11,15 @@ import { useGetAccount, useGetNetworkConfig } from 'lib/sdkDapp/sdkDapp.hooks';
 import { maxDecimals } from 'lib/sdkDapp/sdkDapp.utils';
 import { stringIsFloat, parseAmount } from 'lib/sdkDappUtils/sdkDappUtils';
 import { DECIMALS } from 'lib/sdkDappUtils/sdkDappUtils.constants';
+import { networkSelector } from 'redux/selectors';
 
-import { IssueTokenFieldsEnum } from '../types';
+import { getIssueTokenAssetClassificationState } from '../helpers/getIssueTokenAssetClassificationState';
+import { AssetClassificationEnum, IssueTokenFieldsEnum } from '../types';
 
 export const useIssueTokenForm = () => {
   const { address } = useGetAccount();
   const { sendTransactions } = useSendTransactions();
+  const { activeNetwork } = useSelector(networkSelector);
 
   const {
     network: { chainId }
@@ -30,7 +34,19 @@ export const useIssueTokenForm = () => {
       [IssueTokenFieldsEnum.tokenName]: '',
       [IssueTokenFieldsEnum.tokenTicker]: '',
       [IssueTokenFieldsEnum.numDecimals]: 18,
-      [IssueTokenFieldsEnum.mintedValue]: ''
+      [IssueTokenFieldsEnum.mintedValue]: '',
+      [IssueTokenFieldsEnum.canFreeze]: true,
+      [IssueTokenFieldsEnum.canWipe]: true,
+      [IssueTokenFieldsEnum.canPause]: true,
+      [IssueTokenFieldsEnum.canChangeOwner]: true,
+      [IssueTokenFieldsEnum.canUpgrade]: true,
+      [IssueTokenFieldsEnum.canAddSpecialRoles]: true,
+      [IssueTokenFieldsEnum.regulatedAsset]: false,
+      [IssueTokenFieldsEnum.assetClassification]: AssetClassificationEnum.rwa,
+      [IssueTokenFieldsEnum.policyId]: '',
+      [IssueTokenFieldsEnum.auditorAddress]: '',
+      [IssueTokenFieldsEnum.basketDescription]: '',
+      [IssueTokenFieldsEnum.mrvEvidenceUri]: ''
     },
     validationSchema: object().shape({
       tokenName: string()
@@ -62,9 +78,56 @@ export const useIssueTokenForm = () => {
         )
         .test('isValidNumber', 'Invalid number', (value) =>
           Boolean(value && stringIsFloat(value))
-        )
+        ),
+      canFreeze: boolean(),
+      canWipe: boolean(),
+      canPause: boolean(),
+      canChangeOwner: boolean(),
+      canUpgrade: boolean(),
+      canAddSpecialRoles: boolean(),
+      regulatedAsset: boolean(),
+      assetClassification: string().required('Required'),
+      policyId: string().when('regulatedAsset', {
+        is: true,
+        then: (schema) => schema.required('Required'),
+        otherwise: (schema) => schema
+      }),
+      auditorAddress: string(),
+      basketDescription: string().when(
+        ['regulatedAsset', 'assetClassification'],
+        {
+          is: (
+            regulatedAsset: boolean,
+            classification: AssetClassificationEnum
+          ) =>
+            regulatedAsset && classification === AssetClassificationEnum.basket,
+          then: (schema) => schema.required('Required'),
+          otherwise: (schema) => schema
+        }
+      ),
+      mrvEvidenceUri: string().when(['regulatedAsset', 'assetClassification'], {
+        is: (
+          regulatedAsset: boolean,
+          classification: AssetClassificationEnum
+        ) => regulatedAsset && classification === AssetClassificationEnum.mrv,
+        then: (schema) => schema.required('Required'),
+        otherwise: (schema) => schema
+      })
     }),
     onSubmit: async (values) => {
+      const selectedClassificationState = getIssueTokenAssetClassificationState(
+        {
+          regulatedAsset: values.regulatedAsset,
+          assetClassification: values.assetClassification,
+          hasDrwaRegistry: Boolean(activeNetwork.drwaRegistryAddress),
+          hasMrvRegistry: Boolean(activeNetwork.mrvRegistryAddress)
+        }
+      );
+
+      if (!selectedClassificationState.isRegistrySupported) {
+        return;
+      }
+
       const transaction = await factory.createTransactionForIssuingFungible(
         new Address(address),
         {
@@ -74,12 +137,12 @@ export const useIssueTokenForm = () => {
             parseAmount(values.mintedValue, values.numDecimals)
           ),
           numDecimals: BigInt(values.numDecimals),
-          canFreeze: true,
-          canWipe: true,
-          canPause: true,
-          canChangeOwner: true,
-          canUpgrade: true,
-          canAddSpecialRoles: true
+          canFreeze: values.canFreeze,
+          canWipe: values.canWipe,
+          canPause: values.canPause,
+          canChangeOwner: values.canChangeOwner,
+          canUpgrade: values.canUpgrade,
+          canAddSpecialRoles: values.canAddSpecialRoles
         }
       );
 
@@ -88,5 +151,16 @@ export const useIssueTokenForm = () => {
     }
   });
 
-  return formik;
+  const assetClassificationState = getIssueTokenAssetClassificationState({
+    regulatedAsset: formik.values[IssueTokenFieldsEnum.regulatedAsset],
+    assetClassification:
+      formik.values[IssueTokenFieldsEnum.assetClassification],
+    hasDrwaRegistry: Boolean(activeNetwork.drwaRegistryAddress),
+    hasMrvRegistry: Boolean(activeNetwork.mrvRegistryAddress)
+  });
+
+  return {
+    assetClassificationState,
+    formik
+  };
 };

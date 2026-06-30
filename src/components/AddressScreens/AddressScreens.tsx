@@ -5,6 +5,8 @@ import type {
   IAddressTableData
 } from '@multiversx/sdk-dapp-ui/types/types/address-table.types';
 import { type MvxAddressTable as MvxAddressTablePropsType } from '@multiversx/sdk-dapp-ui/web-components/mvx-address-table';
+import { DataTestIdsEnum } from 'localConstants/dataTestIds.enum';
+import { getAddressPageBounds } from './helpers/getAddressPageBounds';
 import type { AccessWalletType } from '../../providers/Keystore/accessWallet';
 import { getKeystoreAddresses } from '../../providers/Keystore/getKeystoreAddresses';
 
@@ -17,7 +19,7 @@ export interface AddressScreensPropsType
   onPageChange?: (pageIndex: number) => void;
 }
 
-const DEFAULT_ADDRESSES_PER_PAGE = 5;
+const DEFAULT_ADDRESSES_PER_PAGE = 10;
 
 export const AddressScreens = ({
   kdContent,
@@ -91,15 +93,31 @@ export const AddressScreens = ({
     addressesPerPage,
     isLoading
   };
+  const { first, last } = getAddressPageBounds({
+    pageIndex: startIndex,
+    addressesPerPage,
+    accountsLength: accounts.length
+  });
 
   return (
-    <MvxAddressTable
-      className={className}
-      selectedIndex={selectedIndex}
-      accountScreenData={accountScreenData}
-      onAccessWallet={handleAccessWallet}
-      onSelectAccount={handleSelectAccount}
-      onPageChange={handlePageChange}
-    />
+    <>
+      {accounts.length > 0 && (
+        <p
+          className='mb-3 text-sm text-gray-400'
+          data-testid={DataTestIdsEnum.drwaAddressPageInfo}
+        >
+          Showing derived addresses {first}-{last}. Use pagination to inspect
+          more addresses from this wallet file.
+        </p>
+      )}
+      <MvxAddressTable
+        className={className}
+        selectedIndex={selectedIndex}
+        accountScreenData={accountScreenData}
+        onAccessWallet={handleAccessWallet}
+        onSelectAccount={handleSelectAccount}
+        onPageChange={handlePageChange}
+      />
+    </>
   );
 };
