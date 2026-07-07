@@ -1,6 +1,22 @@
 import { createCustomToast } from 'lib/sdkDapp';
 
 const DRWA_DENIAL_CODE_PATTERN = /(DRWA_[A-Z0-9_]+)/;
+const KNOWN_DRWA_DENIAL_CODES = new Set([
+  'DRWA_KYC_REQUIRED',
+  'DRWA_AML_BLOCKED',
+  'DRWA_JURISDICTION_BLOCKED',
+  'DRWA_INVESTOR_CLASS_BLOCKED',
+  'DRWA_TOKEN_PAUSED',
+  'DRWA_TRANSFER_LOCKED',
+  'DRWA_RECEIVE_LOCKED',
+  'DRWA_AUDITOR_REQUIRED',
+  'DRWA_ASSET_EXPIRED',
+  'DRWA_TRAVEL_RULE_REQUIRED',
+  'DRWA_SANCTIONS_MATCH',
+  'DRWA_WIND_DOWN_ACTIVE',
+  'DRWA_COMPLIANCE_STATE_MISSING',
+  'DRWA_POLICY_NOT_SYNCED'
+]);
 
 const normalizeDrwaMessage = (errorMessage?: string) => {
   if (!errorMessage) {
@@ -8,7 +24,11 @@ const normalizeDrwaMessage = (errorMessage?: string) => {
   }
 
   const denialCodeMatch = errorMessage.match(DRWA_DENIAL_CODE_PATTERN);
-  const denialCode = denialCodeMatch?.[1];
+  const matchedDenialCode = denialCodeMatch?.[1];
+  const denialCode =
+    matchedDenialCode && KNOWN_DRWA_DENIAL_CODES.has(matchedDenialCode)
+      ? matchedDenialCode
+      : undefined;
   const normalizedMessage = errorMessage.toLowerCase();
   const isDrwaFailure =
     denialCode !== undefined ||

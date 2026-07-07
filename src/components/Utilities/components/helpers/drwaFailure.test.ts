@@ -32,4 +32,28 @@ describe('showDrwaFailureToast', () => {
     expect(created).toBe(false);
     expect(createCustomToast).not.toHaveBeenCalled();
   });
+
+  it('does not promote unknown DRWA-prefixed identifiers to canonical denial codes', () => {
+    const created = showDrwaFailureToast(
+      'session-1',
+      'execution failed: DRWA_NOT_A_REAL_CODE'
+    );
+
+    expect(created).toBe(false);
+    expect(createCustomToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps generic regulated-asset failures visible without trusting unknown codes', () => {
+    const created = showDrwaFailureToast(
+      'session-1',
+      'regulated asset transfer failed: DRWA_NOT_A_REAL_CODE'
+    );
+
+    expect(created).toBe(true);
+    expect(createCustomToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'regulated asset transfer failed: DRWA_NOT_A_REAL_CODE'
+      })
+    );
+  });
 });
