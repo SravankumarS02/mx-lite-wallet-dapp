@@ -1,0 +1,2217 @@
+diff --git a/package.json b/package.json
+index c4cebd5..30a3b5a 100644
+--- a/package.json
++++ b/package.json
+@@ -71,6 +71,7 @@
+     "react-select": "5.8.0",
+     "redux-persist": "6.0.0",
+     "reselect": "^5.1.1",
++    "socket.io-client": "^4.8.3",
+     "yup": "1.4.0"
+   },
+   "devDependencies": {
+diff --git a/playwright-tests/utils/constants.ts b/playwright-tests/utils/constants.ts
+index 2631f90..a3c4469 100644
+--- a/playwright-tests/utils/constants.ts
++++ b/playwright-tests/utils/constants.ts
+@@ -1,3 +1,3 @@
+-export const DEVNET_API = 'https://devnet-api.multiversx.com/';
++export const DEVNET_API = 'http://localhost:3001/';
+ export const MAIN_API = 'https://internal-api.multiversx.com/';
+ export const DEVNET_TOOLS_API = 'https://devnet-tools.multiversx.com/';
+diff --git a/src/components/AddressScreens/AddressScreens.tsx b/src/components/AddressScreens/AddressScreens.tsx
+index 6c74305..2490c2b 100644
+--- a/src/components/AddressScreens/AddressScreens.tsx
++++ b/src/components/AddressScreens/AddressScreens.tsx
+@@ -9,6 +9,9 @@ import { DataTestIdsEnum } from 'localConstants/dataTestIds.enum';
+ import { getAddressPageBounds } from './helpers/getAddressPageBounds';
+ import type { AccessWalletType } from '../../providers/Keystore/accessWallet';
+ import { getKeystoreAddresses } from '../../providers/Keystore/getKeystoreAddresses';
++import axios from 'axios';
++import { useGetNetworkConfig } from 'lib/sdkDapp';
++import { formatAmount } from 'lib/sdkDappUtils';
+ 
+ export interface AddressScreensPropsType
+   extends Partial<MvxAddressTablePropsType> {
+@@ -29,44 +32,171 @@ export const AddressScreens = ({
+   onConfirmSelectedAddress,
+   className
+ }: AddressScreensPropsType) => {
+-  const [accounts, setAccounts] = useState<IndexedAccountType[]>([]);
++  const [accounts, setAccounts] = useState<IndexedAccountType[]>(() => {
++    try {
++      const pageIndex = 0; // initial start index is 0
++      const derived = getKeystoreAddresses({
++        kdContent,
++        accessPassVal,
++        index: pageIndex,
++        count: addressesPerPage
++      });
++      return derived.map((item, idx) => ({
++        address: item.address,
++        balance: '...',
++        usdValue: '...',
++        index: idx
++      }));
++    } catch (e) {
++      return [];
++    }
++  });
+   const [startIndex, setStartIndex] = useState(0);
+   const [selectedIndex, setSelectedIndex] = useState<number>();
+-  const [isLoading, setIsLoading] = useState(false);
++  const [isLoading, setIsLoading] = useState(true);
++
++  const { network } = useGetNetworkConfig();
+ 
+-  const loadAccounts = useCallback(() => {
++  const loadAccounts = useCallback(async () => {
+     setIsLoading(true);
+ 
+     try {
++      const pageIndex = startIndex / addressesPerPage;
+       const derived = getKeystoreAddresses({
+         kdContent,
+         accessPassVal,
+-        index: startIndex,
++        index: pageIndex,
+         count: addressesPerPage
+       });
+ 
++      // Synchronously set accounts so MvxAddressTable doesn't show the "Ledger connecting" intro screen
+       setAccounts(
+         derived.map((item, idx) => ({
+           address: item.address,
+-          balance: '',
+-          index: startIndex * addressesPerPage + idx
++          balance: '...',
++          usdValue: '...',
++          index: startIndex + idx
+         }))
+       );
++
++      const accountsWithBalances = await Promise.all(
++        derived.map(async (item, idx) => {
++          let formattedBalance = '';
++          try {
++            const response = await axios.get(
++              `${network.apiAddress}/accounts/${item.address}`
++            );
++            const rawBalance = response.data?.balance || '0';
++            
++            let amount = formatAmount({
++              input: rawBalance,
++              decimals: 18,
++              digits: 4,
++              showLastNonZeroDecimal: false,
++              addCommas: true
++            });
++            
++            if (amount === '0') {
++              amount = '0.0000';
++            } else if (amount.includes('.')) {
++              const parts = amount.split('.');
++              parts[1] = parts[1].substring(0, 4).padEnd(4, '0');
++              amount = parts.join('.');
++            } else {
++              amount += '.0000';
++            }
++
++            formattedBalance = amount;
++          } catch (e) {
++            console.error('Error fetching balance', e);
++          }
++
++          return {
++            address: item.address,
++            balance: formattedBalance,
++            usdValue: formattedBalance,
++            index: startIndex + idx
++          };
++        })
++      );
++
++      setAccounts(accountsWithBalances);
+     } catch (e) {
+       setAccounts([]);
+     }
+     setIsLoading(false);
+-  }, [kdContent, accessPassVal, startIndex, addressesPerPage]);
++  }, [kdContent, accessPassVal, startIndex, addressesPerPage, network]);
+ 
+   useEffect(() => {
+     loadAccounts();
+     setSelectedIndex(undefined);
+   }, [loadAccounts, startIndex]);
+ 
++  // Inject custom CSS into the Web Component's Shadow DOM to style the ticker.
++  // We use a MutationObserver instead of setInterval — zero CPU cost until the
++  // DOM actually changes. We observe both the light DOM and the unlock panel's
++  // shadow root because mvx-address-table can appear in either location.
++  useEffect(() => {
++    const egldLabel = network.egldLabel || 'EGLD';
++
++    const tryInjectTicker = () => {
++      // Check light DOM first, then inside the unlock panel's shadow DOM
++      let addressTable: HTMLElement | null | undefined =
++        document.querySelector('mvx-address-table');
++
++      if (!addressTable) {
++        const unlockPanel = document.querySelector('mvx-unlock-panel');
++        if (unlockPanel?.shadowRoot) {
++          addressTable = unlockPanel.shadowRoot.querySelector('mvx-address-table');
++        }
++      }
++
++      if (addressTable?.shadowRoot) {
++        if (!addressTable.shadowRoot.querySelector('#ticker-style')) {
++          const style = document.createElement('style');
++          style.id = 'ticker-style';
++          style.innerHTML = `
++            .address-table-list-item-balance::after {
++              content: ' ${egldLabel}';
++              font-size: 0.7em;
++              opacity: 0.8;
++              margin-left: 4px;
++            }
++          `;
++          addressTable.shadowRoot.appendChild(style);
++        }
++      }
++    };
++
++    // Try immediately in case the element is already rendered
++    tryInjectTicker();
++
++    // Phase 1: observe the light DOM (covers direct page usage)
++    const bodyObserver = new MutationObserver(tryInjectTicker);
++    bodyObserver.observe(document.body, { childList: true, subtree: true });
++
++    // Phase 2: also observe the unlock panel's shadow root if it exists,
++    // because mvx-address-table is added there as a shadow DOM child
++    let panelObserver: MutationObserver | null = null;
++    const unlockPanel = document.querySelector('mvx-unlock-panel');
++    if (unlockPanel?.shadowRoot) {
++      panelObserver = new MutationObserver(tryInjectTicker);
++      panelObserver.observe(unlockPanel.shadowRoot, { childList: true, subtree: true });
++    }
++
++    return () => {
++      bodyObserver.disconnect();
++      panelObserver?.disconnect();
++    };
++  }, [network.egldLabel]);
++
+   const handleAccessWallet = useCallback(() => {
+-    if (selectedIndex == null || !accounts[selectedIndex]) return;
++    if (selectedIndex == null) return;
+ 
+-    onConfirmSelectedAddress(accounts[selectedIndex]);
++    const selectedAccount = accounts.find((acc) => acc.index === selectedIndex);
++    if (!selectedAccount) return;
++
++    onConfirmSelectedAddress(selectedAccount);
+   }, [selectedIndex, accounts, onConfirmSelectedAddress]);
+ 
+   const handleSelectAccount = useCallback((event: CustomEvent) => {
+@@ -77,15 +207,18 @@ export const AddressScreens = ({
+     }
+   }, []);
+ 
+-  const handlePageChange = useCallback((event: CustomEvent) => {
+-    const pageIdx = event.detail;
++  const handlePageChange = useCallback(
++    (event: CustomEvent) => {
++      const pageIdx = event.detail;
+ 
+-    if (typeof pageIdx === 'number') {
+-      setStartIndex(pageIdx);
+-      setSelectedIndex(undefined);
+-      onPageChange?.(pageIdx);
+-    }
+-  }, []);
++      if (typeof pageIdx === 'number') {
++        setStartIndex((pageIdx - 1) * addressesPerPage);
++        setSelectedIndex(undefined);
++        onPageChange?.(pageIdx);
++      }
++    },
++    [addressesPerPage, onPageChange]
++  );
+ 
+   const accountScreenData: IAddressTableData = {
+     accounts,
+@@ -101,15 +234,7 @@ export const AddressScreens = ({
+ 
+   return (
+     <>
+-      {accounts.length > 0 && (
+-        <p
+-          className='mb-3 text-sm text-gray-400'
+-          data-testid={DataTestIdsEnum.drwaAddressPageInfo}
+-        >
+-          Showing derived addresses {first}-{last}. Use pagination to inspect
+-          more addresses from this wallet file.
+-        </p>
+-      )}
++
+       <MvxAddressTable
+         className={className}
+         selectedIndex={selectedIndex}
+diff --git a/src/components/FileLoginPanel/FileLoginPanel.tsx b/src/components/FileLoginPanel/FileLoginPanel.tsx
+index 7d87b59..4a86f68 100644
+--- a/src/components/FileLoginPanel/FileLoginPanel.tsx
++++ b/src/components/FileLoginPanel/FileLoginPanel.tsx
+@@ -5,7 +5,6 @@ import { fileLoginFormSchema } from 'utils';
+ 
+ const styles = {
+   container: {
+-    width: '100%',
+     height: '100%',
+     maxWidth: '400px',
+     margin: '0 auto',
+@@ -17,8 +16,7 @@ const styles = {
+   form: {
+     display: 'flex',
+     flexDirection: 'column' as const,
+-    gap: '20px',
+-    width: '100%'
++    gap: '20px'
+   },
+   input: {
+     padding: '10px',
+@@ -150,7 +148,13 @@ export const FileLoginPanel = ({
+                   {fileName ? (
+                     <div>
+                       <div>✓ {fileLabel} loaded</div>
+-                      <div style={{ fontSize: '14px', color: '#aaa' }}>
++                      <div
++                        style={{
++                          fontSize: '14px',
++                          color: '#aaa',
++                          wordBreak: 'break-all'
++                        }}
++                      >
+                         {fileName}
+                       </div>
+                     </div>
+diff --git a/src/components/KeystorePanel/KeystorePanel.tsx b/src/components/KeystorePanel/KeystorePanel.tsx
+index 06db10b..3125d10 100644
+--- a/src/components/KeystorePanel/KeystorePanel.tsx
++++ b/src/components/KeystorePanel/KeystorePanel.tsx
+@@ -1,4 +1,4 @@
+-import { useCallback, useState, useEffect, ChangeEvent } from 'react';
++  import { useCallback, useState, useEffect, ChangeEvent } from 'react';
+ import { DataTestIdsEnum } from 'localConstants/dataTestIds.enum';
+ import { accessWallet } from '../../providers/Keystore/accessWallet';
+ import { parseKeystoreJSON } from '../../providers/Keystore/parseKeystoreJSON';
+@@ -9,16 +9,7 @@ import {
+ } from '../FileLoginPanel/FileLoginPanel';
+ 
+ const styles = {
+-  container: {
+-    width: '100%',
+-    height: '100%',
+-    maxWidth: '400px',
+-    margin: '0 auto',
+-    padding: '24px 0',
+-    display: 'flex',
+-    flexDirection: 'column' as const,
+-    alignItems: 'stretch'
+-  },
++  container: {},
+   input: {
+     padding: '10px',
+     marginTop: '6px',
+@@ -27,7 +18,8 @@ const styles = {
+     border: '1px solid #333',
+     background: '#18181b',
+     color: '#fff',
+-    fontSize: '16px'
++    fontSize: '16px',
++    boxSizing: 'border-box' as const
+   },
+   label: {
+     fontWeight: 500,
+@@ -194,7 +186,7 @@ export const KeystorePanel = ({
+           kdContent={keystoreData}
+           accessPassVal={password}
+           onConfirmSelectedAddress={handleConfirmSelectedAddress}
+-          className='p-0'
++          className='p-0 w-full keystore-address-table'
+         />
+       </div>
+     );
+diff --git a/src/components/Layout/Header/components/NotificationsButton.tsx b/src/components/Layout/Header/components/NotificationsButton.tsx
+index efddec5..18d6623 100644
+--- a/src/components/Layout/Header/components/NotificationsButton.tsx
++++ b/src/components/Layout/Header/components/NotificationsButton.tsx
+@@ -1,9 +1,14 @@
+ import { faBell } from '@fortawesome/free-solid-svg-icons';
+ import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+ import { NotificationsFeedManager } from 'lib/sdkDapp/sdkDapp.utils';
++import { useSdkSelector } from 'lib/sdkDapp/sdkDapp.hooks';
++import { transactionsSliceSelector } from 'lib/sdkDapp/sdkDapp.selectors';
+ import { Button } from '../../../Button/Button';
+ 
+ export const NotificationsButton = () => {
++  const transactions = useSdkSelector(transactionsSliceSelector);
++  const hasNotifications = Object.keys(transactions).length > 0;
++
+   const handleOpenNotificationsFeed = () => {
+     NotificationsFeedManager.getInstance().openNotificationsFeed();
+   };
+@@ -11,9 +16,15 @@ export const NotificationsButton = () => {
+   return (
+     <Button
+       onClick={handleOpenNotificationsFeed}
+-      className='inline-block rounded-lg px-3 py-2 text-center hover:no-underline my-0 text-gray-600 hover:bg-slate-100 mx-0'
++      className='relative inline-block rounded-lg px-3 py-2 text-center hover:no-underline my-0 text-gray-600 hover:bg-slate-100 mx-0'
+     >
+       <FontAwesomeIcon icon={faBell} />
++      {hasNotifications && (
++        <span className='absolute top-1 right-1 flex h-2 w-2'>
++          <span className='animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75'></span>
++          <span className='relative inline-flex rounded-full h-2 w-2 bg-red-500'></span>
++        </span>
++      )}
+     </Button>
+   );
+ };
+diff --git a/src/components/PanelWrapper/PanelWrapper.tsx b/src/components/PanelWrapper/PanelWrapper.tsx
+index 20e1f76..acdbd7c 100644
+--- a/src/components/PanelWrapper/PanelWrapper.tsx
++++ b/src/components/PanelWrapper/PanelWrapper.tsx
+@@ -19,16 +19,19 @@ export const PanelWrapper = ({
+   const panelContent = (
+     <div
+       style={{
+-        width: '100%',
+-        maxWidth: 400,
+-        margin: '0 auto',
+-        padding: '24px 0',
+-        display: 'flex',
+-        flexDirection: 'column',
+-        alignItems: 'stretch'
++        maxHeight: 'calc(100vh - 100px)',
++        overflowY: 'auto',
++        overflowX: 'hidden'
+       }}
+     >
+-      {children}
++      <div
++        style={{
++          padding: '24px',
++          boxSizing: 'border-box'
++        }}
++      >
++        {children}
++      </div>
+     </div>
+   );
+ 
+diff --git a/src/components/Utilities/Utilities.tsx b/src/components/Utilities/Utilities.tsx
+index 3b71af2..12297f0 100644
+--- a/src/components/Utilities/Utilities.tsx
++++ b/src/components/Utilities/Utilities.tsx
+@@ -1,7 +1,8 @@
+ import {
+   DrwaTransactionsTracker,
+   PostMessageListener,
+-  RedirectWebviewLogin
++  RedirectWebviewLogin,
++  TransactionToastCleanup
+ } from './components';
+ 
+ export const Utilities = () => {
+@@ -10,6 +11,7 @@ export const Utilities = () => {
+       <DrwaTransactionsTracker />
+       <PostMessageListener />
+       <RedirectWebviewLogin />
++      <TransactionToastCleanup />
+     </>
+   );
+ };
+diff --git a/src/components/Utilities/components/index.tsx b/src/components/Utilities/components/index.tsx
+index 8b53ac8..3dcb927 100644
+--- a/src/components/Utilities/components/index.tsx
++++ b/src/components/Utilities/components/index.tsx
+@@ -1,3 +1,4 @@
+ export * from './DrwaTransactionsTracker';
+ export * from './PostMessageListener';
+ export * from './RedirectWebviewLogin';
++export * from './TransactionToastCleanup';
+diff --git a/src/config/config.gateway.ts b/src/config/config.gateway.ts
+index 76d7438..8cde9c2 100644
+--- a/src/config/config.gateway.ts
++++ b/src/config/config.gateway.ts
+@@ -11,11 +11,11 @@ export const networks: NetworkType[] = [
+     id: EnvironmentsEnum.devnet,
+     name: 'Gateway',
+     apiAddress: '',
+-    gatewayUrl: 'https://devnet-gateway.multiversx.com',
+-    extrasApi: 'https://devnet-extras-api.multiversx.com',
++    gatewayUrl: 'https://traditions-import-charlotte-log.trycloudflare.com',
++    extrasApi: 'http://localhost:3000',
+     sampleAuthenticatedDomains: [''],
+     sovereignContractAddress: '',
+-    walletAddress: 'https://devnet-wallet.multiversx.com',
++    walletAddress: 'https://devnet-wallet.dharitri.org',
+     WEGLDid: ''
+   }
+ ];
+diff --git a/src/config/sharedNetworks.ts b/src/config/sharedNetworks.ts
+index 53bbf81..66fe727 100644
+--- a/src/config/sharedNetworks.ts
++++ b/src/config/sharedNetworks.ts
+@@ -6,12 +6,13 @@ export const sharedNetworks: NetworkType[] = [
+     default: false,
+     id: EnvironmentsEnum.devnet,
+     name: 'Devnet',
+-    apiAddress: 'https://devnet-api.multiversx.com',
++    apiAddress: 'http://localhost:3001',
+     gatewayUrl: '',
+-    extrasApi: 'https://devnet-extras-api.multiversx.com',
+-    sampleAuthenticatedDomains: ['https://devnet-api.multiversx.com'],
++    extrasApi: 'http://localhost:3000',
++    sampleAuthenticatedDomains: ['http://localhost:3001'],
+     sovereignContractAddress: '',
+-    walletAddress: 'https://devnet-wallet.multiversx.com',
++    walletAddress: 'https://devnet-wallet.dharitri.org',
++    websocketUrl: 'http://localhost:6002',
+     faucet: true,
+     hasSovereignTransfer: true
+   },
+diff --git a/src/hooks/index.ts b/src/hooks/index.ts
+index edbe85d..9b4f5a1 100644
+--- a/src/hooks/index.ts
++++ b/src/hooks/index.ts
+@@ -12,3 +12,6 @@ export * from './useSendTransactions';
+ export * from './useSignTxSchema';
+ export * from './useSignWithRedirect';
+ export * from './withPageTitle';
++export * from './websocket/useHasWebsocketUrl';
++export * from './websocket/useInitWebsocket';
++export * from './websocket/useRegisterWebsocketListener';
+diff --git a/src/hooks/useSendTransactions/helpers/sendAndTrackTransactions.ts b/src/hooks/useSendTransactions/helpers/sendAndTrackTransactions.ts
+index 2c76f50..2af73f4 100644
+--- a/src/hooks/useSendTransactions/helpers/sendAndTrackTransactions.ts
++++ b/src/hooks/useSendTransactions/helpers/sendAndTrackTransactions.ts
+@@ -1,9 +1,15 @@
+ import { Transaction } from 'lib/sdkCore';
+ import {
++  getTransactionsByHashes,
+   TransactionManager,
++  TransactionBatchStatusesEnum,
++  TransactionServerStatusesEnum,
+   TransactionsDisplayInfoType,
+-  getAccountProvider
++  getAccountProvider,
++  updateSessionStatus,
++  updateTransactionStatus
+ } from 'lib/sdkDapp';
++import type { SignedTransactionType } from 'lib/sdkDapp';
+ 
+ export type SendAndTrackTransactionsType = {
+   transactions: Transaction[] | Transaction[][];
+@@ -13,6 +19,150 @@ export type SendAndTrackTransactionsType = {
+   };
+ };
+ 
++const TRANSACTION_STATUS_POLL_INTERVAL = 2000;
++const TRANSACTION_STATUS_MAX_POLLS = 30;
++
++const COMPLETED_STATUSES = new Set<string>([
++  TransactionBatchStatusesEnum.success,
++  TransactionBatchStatusesEnum.fail,
++  TransactionBatchStatusesEnum.timedOut,
++  TransactionBatchStatusesEnum.invalid,
++  TransactionBatchStatusesEnum.cancelled,
++  TransactionServerStatusesEnum.success,
++  TransactionServerStatusesEnum.fail,
++  TransactionServerStatusesEnum.invalid,
++  TransactionServerStatusesEnum.executed,
++  TransactionServerStatusesEnum.notExecuted,
++  TransactionServerStatusesEnum.rewardReverted
++]);
++
++const flattenTransactions = (
++  transactions: SignedTransactionType[] | SignedTransactionType[][]
++) =>
++  transactions.every(Array.isArray)
++    ? transactions.flat()
++    : (transactions as SignedTransactionType[]);
++
++const isCompletedTransaction = (transaction: SignedTransactionType) =>
++  transaction.status != null && COMPLETED_STATUSES.has(transaction.status);
++
++const SUCCESS_STATUSES = new Set<string>([
++  TransactionBatchStatusesEnum.success,
++  TransactionServerStatusesEnum.success,
++  TransactionServerStatusesEnum.executed
++]);
++
++const FAIL_STATUSES = new Set<string>([
++  TransactionBatchStatusesEnum.fail,
++  TransactionBatchStatusesEnum.cancelled,
++  TransactionServerStatusesEnum.fail,
++  TransactionServerStatusesEnum.notExecuted,
++  TransactionServerStatusesEnum.rewardReverted
++]);
++
++const TIMED_OUT_STATUSES = new Set<string>([
++  TransactionBatchStatusesEnum.timedOut
++]);
++
++const INVALID_STATUSES = new Set<string>([
++  TransactionBatchStatusesEnum.invalid,
++  TransactionServerStatusesEnum.invalid
++]);
++
++const getSessionStatus = (transactions: SignedTransactionType[]) => {
++  const statuses = transactions.map(({ status }) => status);
++
++  if (
++    statuses.every((status) => status != null && SUCCESS_STATUSES.has(status))
++  ) {
++    return TransactionBatchStatusesEnum.success;
++  }
++
++  if (statuses.some((status) => status != null && FAIL_STATUSES.has(status))) {
++    return TransactionBatchStatusesEnum.fail;
++  }
++
++  if (
++    statuses.some((status) => status != null && TIMED_OUT_STATUSES.has(status))
++  ) {
++    return TransactionBatchStatusesEnum.timedOut;
++  }
++
++  if (
++    statuses.every((status) => status != null && INVALID_STATUSES.has(status))
++  ) {
++    return TransactionBatchStatusesEnum.invalid;
++  }
++
++  return null;
++};
++
++const pollTransactionStatuses = ({
++  sessionId,
++  transactions
++}: {
++  sessionId: string;
++  transactions: SignedTransactionType[];
++}) => {
++  let pollCount = 0;
++  let trackedTransactions = transactions;
++
++  const poll = async () => {
++    const pendingTransactions = trackedTransactions.filter(
++      (transaction) => transaction.hash && !isCompletedTransaction(transaction)
++    );
++
++    if (
++      pendingTransactions.length === 0 ||
++      pollCount >= TRANSACTION_STATUS_MAX_POLLS
++    ) {
++      return;
++    }
++
++    pollCount += 1;
++
++    try {
++      const updatedTransactions =
++        await getTransactionsByHashes(pendingTransactions);
++
++      trackedTransactions = trackedTransactions.map((transaction) => {
++        const updatedTransaction = updatedTransactions.find(
++          ({ hash }) => hash === transaction.hash
++        );
++
++        if (updatedTransaction == null) {
++          return transaction;
++        }
++
++        updateTransactionStatus({
++          sessionId,
++          transaction: updatedTransaction
++        });
++
++        return {
++          ...transaction,
++          ...updatedTransaction
++        };
++      });
++
++      const sessionStatus = getSessionStatus(trackedTransactions);
++
++      if (sessionStatus != null) {
++        updateSessionStatus({
++          sessionId,
++          status: sessionStatus
++        });
++      }
++    } catch (error) {
++      console.error(error);
++    }
++
++    window.setTimeout(poll, TRANSACTION_STATUS_POLL_INTERVAL);
++  };
++
++  window.setTimeout(poll, TRANSACTION_STATUS_POLL_INTERVAL);
++};
++
+ export const sendAndTrackTransactions = async ({
+   transactions,
+   options
+@@ -41,6 +191,12 @@ export const sendAndTrackTransactions = async ({
+     const signedTransactions = await signTxs(transactions);
+     const sentTransactions = await txManager.send(signedTransactions);
+     const sessionId = await txManager.track(sentTransactions, options);
++    const trackedTransactions = flattenTransactions(sentTransactions);
++
++    pollTransactionStatuses({
++      sessionId,
++      transactions: trackedTransactions
++    });
+ 
+     return sessionId;
+   } catch (error) {
+diff --git a/src/hooks/useSendTransactions/useSendTransactions.ts b/src/hooks/useSendTransactions/useSendTransactions.ts
+index 78e4b03..1bce704 100644
+--- a/src/hooks/useSendTransactions/useSendTransactions.ts
++++ b/src/hooks/useSendTransactions/useSendTransactions.ts
+@@ -1,4 +1,4 @@
+-import { useEffect } from 'react';
++import { useEffect, useState } from 'react';
+ import { useNavigate } from 'react-router-dom';
+ 
+ import { Transaction } from 'lib/sdkCore';
+@@ -16,6 +16,7 @@ import { sendAndTrackTransactions } from './helpers/sendAndTrackTransactions';
+ interface SendTransactionsParamsType {
+   redirectRoute?: string;
+   skipAddNonce?: boolean;
++  onSuccess?: () => void;
+ }
+ 
+ export function useSendTransactions(params?: SendTransactionsParamsType) {
+@@ -29,6 +30,8 @@ export function useSendTransactions(params?: SendTransactionsParamsType) {
+ 
+   const shouldRemoveUsernames = providerType === ProviderTypeEnum.walletConnect;
+ 
++  const [txState, setTxState] = useState<'idle' | 'sending' | 'pending' | 'completed'>('idle');
++
+   const sendTransactions = async (transactions: Transaction[]) => {
+     const mappedTransactions = transactions.map((tx, index) => {
+       if (!params?.skipAddNonce) {
+@@ -51,6 +54,7 @@ export function useSendTransactions(params?: SendTransactionsParamsType) {
+       processingMessage: 'Processing transactions'
+     };
+ 
++    setTxState('sending');
+     await sendAndTrackTransactions({
+       transactions: mappedTransactions,
+       options: {
+@@ -74,6 +78,7 @@ export function useSendTransactions(params?: SendTransactionsParamsType) {
+       transactionDuration: 10000
+     };
+ 
++    setTxState('sending');
+     await sendAndTrackTransactions({
+       transactions,
+       options: {
+@@ -84,19 +89,32 @@ export function useSendTransactions(params?: SendTransactionsParamsType) {
+   };
+ 
+   useEffect(() => {
+-    if (!pendingTransactions || !params?.redirectRoute) {
+-      return;
+-    }
++    if (txState === 'idle' || txState === 'completed') return;
+ 
++    // pendingTransactions is an object in sdk-dapp Redux store
++    const hasPending = pendingTransactions && Object.keys(pendingTransactions).length > 0;
+     const status = getActiveTransactionsStatus();
+-    const canNavigate = status.success;
+ 
+-    if (!canNavigate) {
+-      return;
++    if (txState === 'sending') {
++      if (hasPending || status.pending) {
++        setTxState('pending');
++      }
++    } else if (txState === 'pending') {
++      if (!hasPending && !status.pending) {
++        if (status.success) {
++          setTxState('completed');
++          if (params?.onSuccess) {
++            params.onSuccess();
++          }
++          if (params?.redirectRoute) {
++            navigate(params.redirectRoute);
++          }
++        } else {
++          setTxState('completed');
++        }
++      }
+     }
+-
+-    return navigate(params?.redirectRoute);
+-  }, [pendingTransactions]);
++  }, [txState, pendingTransactions, params, navigate]);
+ 
+   return {
+     sendTransactions,
+diff --git a/src/index.tsx b/src/index.tsx
+index e2c357a..d209bbe 100644
+--- a/src/index.tsx
++++ b/src/index.tsx
+@@ -32,9 +32,12 @@ const config = {
+     nativeAuth: true,
+     network: {
+       ...activeNetwork,
+-      walletAddress: activeNetwork.walletAddress
++      walletAddress: activeNetwork.walletAddress,
++      websocketUrl: activeNetwork.websocketUrl
+     },
+-    successfulToastLifetime: 5000
++    transactionTracking: {
++      successfulToastLifetime: 5000
++    }
+   },
+   customProviders: providers
+ };
+@@ -49,7 +52,7 @@ async function start() {
+     });
+   }
+ 
+-  initApp(config).then(() => {
++  initApp(config as any).then(() => {
+     const container = document.getElementById('root');
+     const root = createRoot(container as HTMLElement);
+     root.render(<App />);
+diff --git a/src/lib/sdkDapp/components/TransactionsTable.tsx b/src/lib/sdkDapp/components/TransactionsTable.tsx
+index 4ffaa71..b2fdeec 100644
+--- a/src/lib/sdkDapp/components/TransactionsTable.tsx
++++ b/src/lib/sdkDapp/components/TransactionsTable.tsx
+@@ -17,11 +17,21 @@ export const TransactionsTable = ({
+   const [processedTransaction, setProcessedTransactions] = useState<
+     TransactionsRowType[]
+   >([]);
++  // Tick counter: increments every 6s to trigger a re-render so the "Age"
++  // column recalculates from the already-cached timestamps — no API call needed.
++  const [tick, setTick] = useState(0);
+ 
+   useEffect(() => {
+-    processTransactions();
++    const interval = setInterval(() => {
++      setTick((t) => t + 1);
++    }, 6000);
++    return () => clearInterval(interval);
+   }, []);
+ 
++  useEffect(() => {
++    processTransactions();
++  }, [transactions, tick]);
++
+   const processTransactions = async () => {
+     const transactionsData =
+       await TransactionsTableController.processTransactions({
+diff --git a/src/lib/sdkDapp/sdkDapp.actions.ts b/src/lib/sdkDapp/sdkDapp.actions.ts
+index 81324c3..32a1609 100644
+--- a/src/lib/sdkDapp/sdkDapp.actions.ts
++++ b/src/lib/sdkDapp/sdkDapp.actions.ts
+@@ -1,2 +1,7 @@
+ export { createCustomToast } from '@multiversx/sdk-dapp/out/store/actions/toasts/toastsActions';
+ export { initializeNetwork } from '@multiversx/sdk-dapp/out/store/actions/network/networkActions';
++export { removeTransactionToast } from '@multiversx/sdk-dapp/out/store/actions/toasts/toastsActions';
++export {
++  updateSessionStatus,
++  updateTransactionStatus
++} from '@multiversx/sdk-dapp/out/store/actions/transactions/transactionsActions';
+diff --git a/src/lib/sdkDapp/sdkDapp.hooks.ts b/src/lib/sdkDapp/sdkDapp.hooks.ts
+index c98b292..9fc6625 100644
+--- a/src/lib/sdkDapp/sdkDapp.hooks.ts
++++ b/src/lib/sdkDapp/sdkDapp.hooks.ts
+@@ -3,6 +3,8 @@ export { useGetAccountInfo } from '@multiversx/sdk-dapp/out/react/account/useGet
+ export { useGetIsLoggedIn } from '@multiversx/sdk-dapp/out/react/account/useGetIsLoggedIn';
+ export { useGetLoginInfo } from '@multiversx/sdk-dapp/out/react/loginInfo/useGetLoginInfo';
+ export { useGetFailedTransactionsSessions } from '@multiversx/sdk-dapp/out/react/transactions/useGetFailedTransactionsSessions';
++export { useGetSuccessfulTransactionsSessions } from '@multiversx/sdk-dapp/out/react/transactions/useGetSuccessfulTransactionsSessions';
+ export { useGetNetworkConfig } from '@multiversx/sdk-dapp/out/react/network/useGetNetworkConfig';
+ export { useGetPendingTransactions } from '@multiversx/sdk-dapp/out/react/transactions/useGetPendingTransactions';
+ export { useGetTransactionSessions } from '@multiversx/sdk-dapp/out/react/transactions/useGetTransactionSessions';
++export { useSelector as useSdkSelector } from '@multiversx/sdk-dapp/out/react/store/useSelector';
+diff --git a/src/lib/sdkDapp/sdkDapp.selectors.ts b/src/lib/sdkDapp/sdkDapp.selectors.ts
+index 62f046d..71c7da5 100644
+--- a/src/lib/sdkDapp/sdkDapp.selectors.ts
++++ b/src/lib/sdkDapp/sdkDapp.selectors.ts
+@@ -7,3 +7,4 @@ export {
+ } from '@multiversx/sdk-dapp/out/store/selectors';
+ 
+ export { transactionsSliceSelector } from '@multiversx/sdk-dapp/out/store/selectors/transactionsSelector';
++export { transactionToastsSelector } from '@multiversx/sdk-dapp/out/store/selectors/toastsSelectors';
+diff --git a/src/lib/sdkDapp/sdkDapp.utils.ts b/src/lib/sdkDapp/sdkDapp.utils.ts
+index f35d34f..0e17f44 100644
+--- a/src/lib/sdkDapp/sdkDapp.utils.ts
++++ b/src/lib/sdkDapp/sdkDapp.utils.ts
+@@ -1,4 +1,5 @@
+ export { refreshNativeAuthTokenLogin } from '@multiversx/sdk-dapp/out/utils/account/refreshNativeAuthTokenLogin';
++export { getTransactionsByHashes } from '@multiversx/sdk-dapp/out/apiCalls/transactions/getTransactionsByHashes';
+ export { decodeNativeAuthToken } from '@multiversx/sdk-dapp/out/services/nativeAuth/helpers/decodeNativeAuthToken';
+ export { decodeLoginToken } from '@multiversx/sdk-dapp/out/services/nativeAuth/helpers/decodeLoginToken';
+ export { getEgldLabel } from '@multiversx/sdk-dapp/out/methods/network/getEgldLabel';
+diff --git a/src/localConstants/routes/routeNames.enums.ts b/src/localConstants/routes/routeNames.enums.ts
+index c4a38a1..6cf5106 100644
+--- a/src/localConstants/routes/routeNames.enums.ts
++++ b/src/localConstants/routes/routeNames.enums.ts
+@@ -19,7 +19,8 @@ export enum RouteNamesEnum {
+   issueCollection = '/issue-collection',
+   createNft = '/create-nft',
+   registerToken = '/register-token',
+-  faucet = '/faucet'
++  faucet = '/faucet',
++  assignRoles = '/assign-roles'
+ }
+ 
+ export enum HooksPageEnum {
+diff --git a/src/pages/CreateRecover/components/CreateMnemonics/CreateMnemonics.tsx b/src/pages/CreateRecover/components/CreateMnemonics/CreateMnemonics.tsx
+index 47d8281..f848d85 100644
+--- a/src/pages/CreateRecover/components/CreateMnemonics/CreateMnemonics.tsx
++++ b/src/pages/CreateRecover/components/CreateMnemonics/CreateMnemonics.tsx
+@@ -71,10 +71,22 @@ export const CreateMnemonics = ({
+             </div>
+           ))}
+ 
+-          <CopyButton
+-            className='text-gray-400 absolute right-0 bottom-0 m-2'
+-            text={textToCopy}
+-          />
++          <button
++            className='absolute right-2 bottom-2 text-gray-400 hover:text-gray-600'
++            onClick={(e) => {
++              e.preventDefault();
++              navigator.clipboard.writeText(textToCopy);
++              const target = e.currentTarget;
++              const originalHTML = target.innerHTML;
++              target.innerHTML = 'Copied!';
++              setTimeout(() => {
++                target.innerHTML = originalHTML;
++              }, 2000);
++            }}
++            title='Copy secret phrase'
++          >
++            Copy
++          </button>
+         </div>
+ 
+         <div>
+diff --git a/src/pages/Dashboard/Dashboard.tsx b/src/pages/Dashboard/Dashboard.tsx
+index 638847d..14e4381 100644
+--- a/src/pages/Dashboard/Dashboard.tsx
++++ b/src/pages/Dashboard/Dashboard.tsx
+@@ -1,6 +1,6 @@
+ import { useEffect } from 'react';
+ import { useScrollToElement, useSignWithRedirect } from 'hooks';
+-import { refreshAccount, useGetAccountInfo } from 'lib/sdkDapp';
++import { refreshAccount, useGetAccountInfo, useGetPendingTransactions } from 'lib/sdkDapp';
+ import { WidgetType } from 'types/widget.types';
+ import { AuthRedirectWrapper } from 'wrappers';
+ import { Widget } from './components';
+@@ -33,11 +33,14 @@ const WIDGETS: WidgetType[] = [
+ export const Dashboard = () => {
+   useScrollToElement();
+   const { websocketEvent } = useGetAccountInfo();
++  const pendingTransactions = useGetPendingTransactions();
++  const hasPendingTransactions = pendingTransactions.length > 0;
++  
+   useSignWithRedirect();
+ 
+   useEffect(() => {
+     refreshAccount();
+-  }, [websocketEvent]);
++  }, [websocketEvent, hasPendingTransactions]);
+ 
+   return (
+     <AuthRedirectWrapper>
+diff --git a/src/pages/Dashboard/widgets/NFTs/components/NFTRow.tsx b/src/pages/Dashboard/widgets/NFTs/components/NFTRow.tsx
+index f9af6b3..8b16405 100644
+--- a/src/pages/Dashboard/widgets/NFTs/components/NFTRow.tsx
++++ b/src/pages/Dashboard/widgets/NFTs/components/NFTRow.tsx
+@@ -26,11 +26,22 @@ export const NFTRow = ({ nft }: { nft: PartialNftType }) => {
+ 
+   return (
+     <div className='bg-black rounded-lg w-48'>
+-      <img
+-        src={nft.media?.[0]?.thumbnailUrl}
+-        alt={`${nft.identifier} ${nftType} Image`}
+-        className='w-full h-48 object-cover rounded-lg'
+-      />
++      {nft.media?.[0]?.thumbnailUrl || nft.media?.[0]?.originalUrl || nft.media?.[0]?.url || (nft as any).url ? (
++        <img
++          src={nft.media?.[0]?.thumbnailUrl || nft.media?.[0]?.originalUrl || nft.media?.[0]?.url || (nft as any).url}
++          alt={`${nft.identifier} ${nftType} Image`}
++          className='w-full h-48 object-cover rounded-t-lg'
++          onError={(e) => {
++            e.currentTarget.style.display = 'none';
++          }}
++        />
++      ) : (
++        <img
++          src='https://media.elrond.com/nfts/thumbnail/default.png'
++          alt={`${nft.identifier} ${nftType} Image Placeholder`}
++          className='w-full h-48 object-cover rounded-t-lg opacity-50'
++        />
++      )}
+       <div className='mt-2 p-4'>
+         <div className='flex flex-row justify-between align-middle'>
+           <div className='text-lg text-white'>
+diff --git a/src/pages/Dashboard/widgets/Transactions/Transactions.tsx b/src/pages/Dashboard/widgets/Transactions/Transactions.tsx
+index d7cdd9a..9317738 100644
+--- a/src/pages/Dashboard/widgets/Transactions/Transactions.tsx
++++ b/src/pages/Dashboard/widgets/Transactions/Transactions.tsx
+@@ -1,40 +1,73 @@
+-import { useEffect } from 'react';
++import { useEffect, useState, useMemo } from 'react';
+ import { useSelector } from 'react-redux';
+ import { OutputContainer } from 'components/OutputContainer';
+-import { getActiveTransactionsStatus, TransactionsTable } from 'lib/sdkDapp';
++import {
++  getActiveTransactionsStatus,
++  TransactionsTable,
++  useGetAccount,
++  refreshAccount
++} from 'lib/sdkDapp';
+ import { networkSelector } from 'redux/selectors';
++import { WebsocketEventsEnum, WebsocketSubcriptionsEnum } from 'types';
++import { useRegisterWebsocketListener } from 'hooks';
+ import { useGetTransactions } from './hooks';
+ import { TransactionsPropsType } from './types';
+ 
+ export const Transactions = (props: TransactionsPropsType) => {
+   const { isLoading, getTransactions, transactions } =
+     useGetTransactions(props);
++  const [liveTransactions, setLiveTransactions] = useState<any[]>([]);
+   const { activeNetwork } = useSelector(networkSelector);
+   const { success } = getActiveTransactionsStatus();
++  const { address } = useGetAccount();
++
++  useRegisterWebsocketListener({
++    subscription: WebsocketSubcriptionsEnum.subscribeCustomTransfers,
++    event: WebsocketEventsEnum.customTransferUpdate,
++    config: { address },
++    onWebsocketEvent: (response: any) => {
++      if (response && response.transfers && Array.isArray(response.transfers)) {
++        setLiveTransactions((prev) => [...response.transfers, ...prev]);
++      }
++      
++      // Wait 2 seconds for the API database to index the new block before fetching balance
++      setTimeout(() => {
++        refreshAccount();
++      }, 2000);
++    }
++  });
+ 
+   useEffect(() => {
+     if (success) {
+       getTransactions();
+     }
+-  }, [success]);
++  }, [success, getTransactions]);
+ 
+   useEffect(() => {
+     getTransactions();
+   }, [activeNetwork]);
+ 
+-  if (!isLoading && transactions.length === 0) {
++  const displayTransactions = useMemo(() => {
++    const all = [...liveTransactions, ...transactions];
++    const unique = all.filter((v, i, a) => a.findIndex(t => (t.txHash === v.txHash)) === i);
++    return unique;
++  }, [liveTransactions, transactions]);
++
++  if (!isLoading && displayTransactions.length === 0) {
+     return (
+       <OutputContainer>
+-        <p className='text-gray-400'>No transactions found</p>
++        <div className='flex justify-center w-full'>
++          <p className='text-gray-400'>No transactions found</p>
++        </div>
+       </OutputContainer>
+     );
+   }
+ 
+   return (
+     <div className='flex flex-col'>
+-      <OutputContainer isLoading={isLoading} className='p-0'>
++      <OutputContainer isLoading={isLoading} className='p-0 mt-2'>
+         <div className='w-full h-full overflow-x-auto bg-white shadow rounded-lg'>
+-          <TransactionsTable transactions={transactions} />
++          <TransactionsTable transactions={displayTransactions} />
+         </div>
+       </OutputContainer>
+     </div>
+diff --git a/src/pages/Dashboard/widgets/Transactions/hooks/useGetTransactions.ts b/src/pages/Dashboard/widgets/Transactions/hooks/useGetTransactions.ts
+index 66bd06d..035a6fc 100644
+--- a/src/pages/Dashboard/widgets/Transactions/hooks/useGetTransactions.ts
++++ b/src/pages/Dashboard/widgets/Transactions/hooks/useGetTransactions.ts
+@@ -1,8 +1,8 @@
+-import { useState } from 'react';
++import { useState, useCallback } from 'react';
++import axios from 'axios';
+ import { apiTimeout, transactionSize } from 'config';
+ import {
+   getInterpretedTransaction,
+-  getTransactions,
+   ServerTransactionType,
+   useGetAccount,
+   useGetNetworkConfig
+@@ -18,18 +18,22 @@ export const useGetTransactions = (payload?: TransactionsPropsType) => {
+   const [isLoading, setIsLoading] = useState(false);
+   const [transactions, setTransactions] = useState<ServerTransactionType[]>([]);
+ 
+-  const fetchTransactions = async () => {
++  const fetchTransactions = useCallback(async () => {
+     try {
+       setIsLoading(true);
+ 
+-      const { data } = await getTransactions({
+-        apiAddress,
+-        sender: address,
+-        condition: 'must',
+-        transactionSize,
+-        apiTimeout,
+-        ...(payload ?? {})
+-      });
++      const { data } = await axios.get<ServerTransactionType[]>(
++        `${apiAddress}/accounts/${address}/transfers`,
++        {
++          params: {
++            size: transactionSize,
++            from: 0,
++            withTxsRelayedByAddress: true,
++            ...(payload?.receiver ? { receiver: payload.receiver } : {})
++          },
++          timeout: apiTimeout
++        }
++      );
+ 
+       const interpretedTransactions = data.map((transaction) =>
+         getInterpretedTransaction({ transaction, address, explorerAddress })
+@@ -41,7 +45,7 @@ export const useGetTransactions = (payload?: TransactionsPropsType) => {
+     } finally {
+       setIsLoading(false);
+     }
+-  };
++  }, [apiAddress, address, explorerAddress, payload?.receiver]);
+ 
+   return { isLoading, transactions, getTransactions: fetchTransactions };
+ };
+diff --git a/src/pages/IssueCollection/components/IssueCollectionForm.tsx b/src/pages/IssueCollection/components/IssueCollectionForm.tsx
+index b6bf176..d01e620 100644
+--- a/src/pages/IssueCollection/components/IssueCollectionForm.tsx
++++ b/src/pages/IssueCollection/components/IssueCollectionForm.tsx
+@@ -1,4 +1,5 @@
+ import classNames from 'classnames';
++
+ import { Button } from 'components/Button';
+ import { MxLink } from 'components/MxLink';
+ import { NftEnumType } from 'lib/sdkDapp';
+@@ -90,381 +91,383 @@ export const IssueCollectionForm = () => {
+   ];
+ 
+   return (
+-    <form
+-      onSubmit={formik.handleSubmit}
+-      noValidate
+-      className='d-flex flex-column'
+-    >
+-      <div className='flex flex-col gap-4 h-full'>
+-        <div className='flex flex-col'>
+-          <label
+-            htmlFor={IssueCollectionFieldsEnum.tokenType}
+-            className='block text-sm font-bold mb-2'
+-          >
+-            Type:
+-          </label>
+-          <div className='flex flex-row gap-4'>
+-            <div>
+-              <input
+-                checked={
+-                  formik.values[IssueCollectionFieldsEnum.tokenType] === nft
+-                }
+-                className='mr-2'
+-                data-testid={DataTestIdsEnum.nftTypeInput}
+-                id={nft}
+-                name={IssueCollectionFieldsEnum.tokenType}
+-                onChange={formik.handleChange}
+-                type='radio'
+-                value={nft}
+-              />
+-              <label htmlFor={nft} className='text-sm'>
+-                {nft}
+-              </label>
++    <div className='flex flex-col gap-10'>
++      <form
++        onSubmit={formik.handleSubmit}
++        noValidate
++        className='d-flex flex-column'
++      >
++        <div className='flex flex-col gap-4 h-full'>
++          <div className='flex flex-col'>
++            <label
++              htmlFor={IssueCollectionFieldsEnum.tokenType}
++              className='block text-sm font-bold mb-2'
++            >
++              Type:
++            </label>
++            <div className='flex flex-row gap-4'>
++              <div>
++                <input
++                  checked={
++                    formik.values[IssueCollectionFieldsEnum.tokenType] === nft
++                  }
++                  className='mr-2'
++                  data-testid={DataTestIdsEnum.nftTypeInput}
++                  id={nft}
++                  name={IssueCollectionFieldsEnum.tokenType}
++                  onChange={formik.handleChange}
++                  type='radio'
++                  value={nft}
++                />
++                <label htmlFor={nft} className='text-sm'>
++                  {nft}
++                </label>
++              </div>
++              <div>
++                <input
++                  checked={
++                    formik.values[IssueCollectionFieldsEnum.tokenType] === sft
++                  }
++                  className='mr-2'
++                  data-testid={DataTestIdsEnum.sftTypeInput}
++                  id={sft}
++                  name={IssueCollectionFieldsEnum.tokenType}
++                  onChange={formik.handleChange}
++                  type='radio'
++                  value={sft}
++                />
++                <label htmlFor={sft} className='text-sm'>
++                  {sft}
++                </label>
++              </div>
++              <div>
++                <input
++                  checked={
++                    formik.values[IssueCollectionFieldsEnum.tokenType] === meta
++                  }
++                  className='mr-2'
++                  data-testid={DataTestIdsEnum.metaEsdtTypeInput}
++                  id={meta}
++                  name={IssueCollectionFieldsEnum.tokenType}
++                  onChange={formik.handleChange}
++                  type='radio'
++                  value={meta}
++                />
++                <label htmlFor={meta} className='text-sm'>
++                  {meta}
++                </label>
++              </div>
+             </div>
+-            <div>
++          </div>
++          <div className='flex flex-col'>
++            <label className='flex items-center gap-2 text-sm font-bold'>
+               <input
+-                checked={
+-                  formik.values[IssueCollectionFieldsEnum.tokenType] === sft
+-                }
+-                className='mr-2'
+-                data-testid={DataTestIdsEnum.sftTypeInput}
+-                id={sft}
+-                name={IssueCollectionFieldsEnum.tokenType}
++                checked={regulatedAsset}
++                data-testid={DataTestIdsEnum.regulatedAssetInput}
++                id={IssueCollectionFieldsEnum.regulatedAsset}
++                name={IssueCollectionFieldsEnum.regulatedAsset}
++                onBlur={formik.handleBlur}
+                 onChange={formik.handleChange}
+-                type='radio'
+-                value={sft}
++                type='checkbox'
+               />
+-              <label htmlFor={sft} className='text-sm'>
+-                {sft}
+-              </label>
++              Regulated Asset
++            </label>
++            <div className='mt-2 rounded border border-gray-300 bg-gray-50 p-3 text-sm text-gray-600'>
++              This screen issues a standard NFT, SFT, or MetaESDT collection. When
++              enabled, the regulated asset policy is registered as a Dharitri
++              binding on top of the issued collection.
+             </div>
+-            <div>
+-              <input
+-                checked={
+-                  formik.values[IssueCollectionFieldsEnum.tokenType] === meta
+-                }
+-                className='mr-2'
+-                data-testid={DataTestIdsEnum.metaEsdtTypeInput}
+-                id={meta}
+-                name={IssueCollectionFieldsEnum.tokenType}
+-                onChange={formik.handleChange}
+-                type='radio'
+-                value={meta}
+-              />
+-              <label htmlFor={meta} className='text-sm'>
+-                {meta}
++          </div>
++          {regulatedAsset && (
++            <div className='flex flex-col'>
++              <label
++                htmlFor={IssueCollectionFieldsEnum.assetClassification}
++                className='block text-sm font-bold mb-2'
++              >
++                Asset classification:
+               </label>
++              <select
++                className='block w-full p-2 text-sm text-gray-700 border border-gray-300 rounded'
++                data-testid={DataTestIdsEnum.assetClassificationInput}
++                id={IssueCollectionFieldsEnum.assetClassification}
++                name={IssueCollectionFieldsEnum.assetClassification}
++                onBlur={formik.handleBlur}
++                onChange={formik.handleChange}
++                value={selectedAssetClassification}
++              >
++                <option value={AssetClassificationEnum.rwa}>
++                  RWA / DRWA-regulated asset
++                </option>
++                <option value={AssetClassificationEnum.mrv}>
++                  MRV-backed asset
++                </option>
++                <option value={AssetClassificationEnum.basket}>
++                  Basket-backed asset
++                </option>
++              </select>
++              <div
++                className={classNames('mt-2 rounded border p-3 text-sm', {
++                  'border-gray-300 bg-gray-50 text-gray-600':
++                    assetClassificationState.isRegistrySupported,
++                  'border-amber-300 bg-amber-50 text-amber-700':
++                    !assetClassificationState.isRegistrySupported
++                })}
++                data-testid={DataTestIdsEnum.drwaMrvCategoryNotice}
++              >
++                {assetClassificationState.notice}
++              </div>
+             </div>
+-          </div>
+-        </div>
+-        <div className='flex flex-col'>
+-          <label className='flex items-center gap-2 text-sm font-bold'>
+-            <input
+-              checked={regulatedAsset}
+-              data-testid={DataTestIdsEnum.regulatedAssetInput}
+-              id={IssueCollectionFieldsEnum.regulatedAsset}
+-              name={IssueCollectionFieldsEnum.regulatedAsset}
+-              onBlur={formik.handleBlur}
+-              onChange={formik.handleChange}
+-              type='checkbox'
+-            />
+-            Regulated Asset
+-          </label>
+-          <div className='mt-2 rounded border border-gray-300 bg-gray-50 p-3 text-sm text-gray-600'>
+-            This screen issues a standard NFT, SFT, or MetaESDT collection. When
+-            enabled, the regulated asset policy is registered as a Dharitri
+-            binding on top of the issued collection.
+-          </div>
+-        </div>
+-        {regulatedAsset && (
++          )}
+           <div className='flex flex-col'>
+             <label
+-              htmlFor={IssueCollectionFieldsEnum.assetClassification}
++              htmlFor={IssueCollectionFieldsEnum.tokenName}
+               className='block text-sm font-bold mb-2'
+             >
+-              Asset classification:
++              Collection name:
+             </label>
+-            <select
+-              className='block w-full p-2 text-sm text-gray-700 border border-gray-300 rounded'
+-              data-testid={DataTestIdsEnum.assetClassificationInput}
+-              id={IssueCollectionFieldsEnum.assetClassification}
+-              name={IssueCollectionFieldsEnum.assetClassification}
++            <input
++              className={classNames(
++                'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
++                {
++                  'border-red-600': tokenNameHasError
++                }
++              )}
++              data-testid={DataTestIdsEnum.tokenNameInput}
++              id={IssueCollectionFieldsEnum.tokenName}
++              name={IssueCollectionFieldsEnum.tokenName}
+               onBlur={formik.handleBlur}
+               onChange={formik.handleChange}
+-              value={selectedAssetClassification}
+-            >
+-              <option value={AssetClassificationEnum.rwa}>
+-                RWA / DRWA-regulated asset
+-              </option>
+-              <option value={AssetClassificationEnum.mrv}>
+-                MRV-backed asset
+-              </option>
+-              <option value={AssetClassificationEnum.basket}>
+-                Basket-backed asset
+-              </option>
+-            </select>
+-            <div
+-              className={classNames('mt-2 rounded border p-3 text-sm', {
+-                'border-gray-300 bg-gray-50 text-gray-600':
+-                  assetClassificationState.isRegistrySupported,
+-                'border-amber-300 bg-amber-50 text-amber-700':
+-                  !assetClassificationState.isRegistrySupported
+-              })}
+-              data-testid={DataTestIdsEnum.drwaMrvCategoryNotice}
+-            >
+-              {assetClassificationState.notice}
+-            </div>
+-          </div>
+-        )}
+-        <div className='flex flex-col'>
+-          <label
+-            htmlFor={IssueCollectionFieldsEnum.tokenName}
+-            className='block text-sm font-bold mb-2'
+-          >
+-            Collection name:
+-          </label>
+-          <input
+-            className={classNames(
+-              'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
+-              {
+-                'border-red-600': tokenNameHasError
+-              }
+-            )}
+-            data-testid={DataTestIdsEnum.tokenNameInput}
+-            id={IssueCollectionFieldsEnum.tokenName}
+-            name={IssueCollectionFieldsEnum.tokenName}
+-            onBlur={formik.handleBlur}
+-            onChange={formik.handleChange}
+-            placeholder='Enter token name'
+-            value={formik.values[IssueCollectionFieldsEnum.tokenName]}
+-          />
+-          {tokenNameHasError && (
+-            <div
+-              className='text-red-600 text-sm mt-1'
+-              data-testid={DataTestIdsEnum.tokenNameError}
+-            >
+-              {formik.errors[IssueCollectionFieldsEnum.tokenName]}
+-            </div>
+-          )}
+-        </div>
+-        <div className='flex flex-col'>
+-          <label
+-            htmlFor={IssueCollectionFieldsEnum.tokenTicker}
+-            className='block text-sm font-bold mb-2'
+-          >
+-            Collection ticker:
+-          </label>
+-          <input
+-            className={classNames(
+-              'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
+-              {
+-                'border-red-600': tokenTickerHasError
+-              }
++              placeholder='Enter token name'
++              value={formik.values[IssueCollectionFieldsEnum.tokenName]}
++            />
++            {tokenNameHasError && (
++              <div
++                className='text-red-600 text-sm mt-1'
++                data-testid={DataTestIdsEnum.tokenNameError}
++              >
++                {formik.errors[IssueCollectionFieldsEnum.tokenName]}
++              </div>
+             )}
+-            data-testid={DataTestIdsEnum.tokenTickerInput}
+-            id={IssueCollectionFieldsEnum.tokenTicker}
+-            name={IssueCollectionFieldsEnum.tokenTicker}
+-            onBlur={formik.handleBlur}
+-            onChange={formik.handleChange}
+-            placeholder='Enter token ticker'
+-            value={formik.values[IssueCollectionFieldsEnum.tokenTicker]}
+-          />
+-          {tokenTickerHasError && (
+-            <div
+-              className='text-red-600 text-sm mt-1'
+-              data-testid={DataTestIdsEnum.tokenTickerError}
+-            >
+-              {formik.errors[IssueCollectionFieldsEnum.tokenTicker]}
+-            </div>
+-          )}
+-        </div>
+-        {isMetaEsdt && (
++          </div>
+           <div className='flex flex-col'>
+             <label
+-              htmlFor={IssueCollectionFieldsEnum.numDecimals}
++              htmlFor={IssueCollectionFieldsEnum.tokenTicker}
+               className='block text-sm font-bold mb-2'
+             >
+-              Decimals:
++              Collection ticker:
+             </label>
+             <input
+               className={classNames(
+                 'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
+                 {
+-                  'border-red-600': numDecimalsHasError
++                  'border-red-600': tokenTickerHasError
+                 }
+               )}
+-              data-testid={DataTestIdsEnum.numDecimalsInput}
+-              id={IssueCollectionFieldsEnum.numDecimals}
+-              name={IssueCollectionFieldsEnum.numDecimals}
++              data-testid={DataTestIdsEnum.tokenTickerInput}
++              id={IssueCollectionFieldsEnum.tokenTicker}
++              name={IssueCollectionFieldsEnum.tokenTicker}
+               onBlur={formik.handleBlur}
+               onChange={formik.handleChange}
+-              placeholder='Enter token decimals'
+-              type='number'
+-              value={formik.values[IssueCollectionFieldsEnum.numDecimals]}
++              placeholder='Enter token ticker'
++              value={formik.values[IssueCollectionFieldsEnum.tokenTicker]}
+             />
+-            {numDecimalsHasError && (
++            {tokenTickerHasError && (
+               <div
+                 className='text-red-600 text-sm mt-1'
+-                data-testid={DataTestIdsEnum.numDecimalsError}
++                data-testid={DataTestIdsEnum.tokenTickerError}
+               >
+-                {formik.errors[IssueCollectionFieldsEnum.numDecimals]}
++                {formik.errors[IssueCollectionFieldsEnum.tokenTicker]}
+               </div>
+             )}
+           </div>
+-        )}
+-        <div className='flex flex-col'>
+-          <div className='block text-sm font-bold mb-2'>
+-            Collection properties:
+-          </div>
+-          <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+-            {propertyFields.map(({ field, label, testId }) => (
++          {isMetaEsdt && (
++            <div className='flex flex-col'>
+               <label
+-                className='flex items-center gap-2 text-sm text-gray-700'
+-                htmlFor={field}
+-                key={field}
++                htmlFor={IssueCollectionFieldsEnum.numDecimals}
++                className='block text-sm font-bold mb-2'
+               >
++                Decimals:
++              </label>
++              <input
++                className={classNames(
++                  'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
++                  {
++                    'border-red-600': numDecimalsHasError
++                  }
++                )}
++                data-testid={DataTestIdsEnum.numDecimalsInput}
++                id={IssueCollectionFieldsEnum.numDecimals}
++                name={IssueCollectionFieldsEnum.numDecimals}
++                onBlur={formik.handleBlur}
++                onChange={formik.handleChange}
++                placeholder='Enter token decimals'
++                type='number'
++                value={formik.values[IssueCollectionFieldsEnum.numDecimals]}
++              />
++              {numDecimalsHasError && (
++                <div
++                  className='text-red-600 text-sm mt-1'
++                  data-testid={DataTestIdsEnum.numDecimalsError}
++                >
++                  {formik.errors[IssueCollectionFieldsEnum.numDecimals]}
++                </div>
++              )}
++            </div>
++          )}
++          <div className='flex flex-col'>
++            <div className='block text-sm font-bold mb-2'>
++              Collection properties:
++            </div>
++            <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
++              {propertyFields.map(({ field, label, testId }) => (
++                <label
++                  className='flex items-center gap-2 text-sm text-gray-700'
++                  htmlFor={field}
++                  key={field}
++                >
++                  <input
++                    checked={Boolean(formik.values[field])}
++                    data-testid={testId}
++                    id={field}
++                    name={field}
++                    onBlur={formik.handleBlur}
++                    onChange={formik.handleChange}
++                    type='checkbox'
++                  />
++                  {label}
++                </label>
++              ))}
++            </div>
++          </div>
++          {showPolicyFields && (
++            <>
++              <div className='flex flex-col'>
++                <label
++                  htmlFor={IssueCollectionFieldsEnum.policyId}
++                  className='block text-sm font-bold mb-2'
++                >
++                  Policy ID:
++                </label>
+                 <input
+-                  checked={Boolean(formik.values[field])}
+-                  data-testid={testId}
+-                  id={field}
+-                  name={field}
++                  className={classNames(
++                    'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
++                    {
++                      'border-red-600': policyIdHasError
++                    }
++                  )}
++                  data-testid={DataTestIdsEnum.policyIdInput}
++                  id={IssueCollectionFieldsEnum.policyId}
++                  name={IssueCollectionFieldsEnum.policyId}
+                   onBlur={formik.handleBlur}
+                   onChange={formik.handleChange}
+-                  type='checkbox'
++                  placeholder='Enter policy ID'
++                  value={formik.values[IssueCollectionFieldsEnum.policyId]}
+                 />
+-                {label}
+-              </label>
+-            ))}
+-          </div>
+-        </div>
+-        {showPolicyFields && (
+-          <>
++                {policyIdHasError && (
++                  <div className='text-red-600 text-sm mt-1'>
++                    {formik.errors[IssueCollectionFieldsEnum.policyId]}
++                  </div>
++                )}
++              </div>
++              <div className='flex flex-col'>
++                <label
++                  htmlFor={IssueCollectionFieldsEnum.auditorAddress}
++                  className='block text-sm font-bold mb-2'
++                >
++                  Auditor / verifier address:
++                </label>
++                <input
++                  className='block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded'
++                  data-testid={DataTestIdsEnum.auditorAddressInput}
++                  id={IssueCollectionFieldsEnum.auditorAddress}
++                  name={IssueCollectionFieldsEnum.auditorAddress}
++                  onBlur={formik.handleBlur}
++                  onChange={formik.handleChange}
++                  placeholder='Optional auditor or verifier address'
++                  value={formik.values[IssueCollectionFieldsEnum.auditorAddress]}
++                />
++              </div>
++            </>
++          )}
++          {showMrvFields && (
+             <div className='flex flex-col'>
+               <label
+-                htmlFor={IssueCollectionFieldsEnum.policyId}
++                htmlFor={IssueCollectionFieldsEnum.mrvEvidenceUri}
+                 className='block text-sm font-bold mb-2'
+               >
+-                Policy ID:
++                MRV evidence URI:
+               </label>
+               <input
+                 className={classNames(
+                   'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
+                   {
+-                    'border-red-600': policyIdHasError
++                    'border-red-600': mrvEvidenceUriHasError
+                   }
+                 )}
+-                data-testid={DataTestIdsEnum.policyIdInput}
+-                id={IssueCollectionFieldsEnum.policyId}
+-                name={IssueCollectionFieldsEnum.policyId}
++                data-testid={DataTestIdsEnum.mrvEvidenceUriInput}
++                id={IssueCollectionFieldsEnum.mrvEvidenceUri}
++                name={IssueCollectionFieldsEnum.mrvEvidenceUri}
+                 onBlur={formik.handleBlur}
+                 onChange={formik.handleChange}
+-                placeholder='Enter policy ID'
+-                value={formik.values[IssueCollectionFieldsEnum.policyId]}
++                placeholder='ipfs://... or https://...'
++                value={formik.values[IssueCollectionFieldsEnum.mrvEvidenceUri]}
+               />
+-              {policyIdHasError && (
++              {mrvEvidenceUriHasError && (
+                 <div className='text-red-600 text-sm mt-1'>
+-                  {formik.errors[IssueCollectionFieldsEnum.policyId]}
++                  {formik.errors[IssueCollectionFieldsEnum.mrvEvidenceUri]}
+                 </div>
+               )}
+             </div>
++          )}
++          {showBasketFields && (
+             <div className='flex flex-col'>
+               <label
+-                htmlFor={IssueCollectionFieldsEnum.auditorAddress}
++                htmlFor={IssueCollectionFieldsEnum.basketDescription}
+                 className='block text-sm font-bold mb-2'
+               >
+-                Auditor / verifier address:
++                Basket composition reference:
+               </label>
+               <input
+-                className='block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded'
+-                data-testid={DataTestIdsEnum.auditorAddressInput}
+-                id={IssueCollectionFieldsEnum.auditorAddress}
+-                name={IssueCollectionFieldsEnum.auditorAddress}
++                className={classNames(
++                  'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
++                  {
++                    'border-red-600': basketDescriptionHasError
++                  }
++                )}
++                data-testid={DataTestIdsEnum.basketDescriptionInput}
++                id={IssueCollectionFieldsEnum.basketDescription}
++                name={IssueCollectionFieldsEnum.basketDescription}
+                 onBlur={formik.handleBlur}
+                 onChange={formik.handleChange}
+-                placeholder='Optional auditor or verifier address'
+-                value={formik.values[IssueCollectionFieldsEnum.auditorAddress]}
++                placeholder='Basket policy ID, URI, or composition reference'
++                value={formik.values[IssueCollectionFieldsEnum.basketDescription]}
+               />
+-            </div>
+-          </>
+-        )}
+-        {showMrvFields && (
+-          <div className='flex flex-col'>
+-            <label
+-              htmlFor={IssueCollectionFieldsEnum.mrvEvidenceUri}
+-              className='block text-sm font-bold mb-2'
+-            >
+-              MRV evidence URI:
+-            </label>
+-            <input
+-              className={classNames(
+-                'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
+-                {
+-                  'border-red-600': mrvEvidenceUriHasError
+-                }
+-              )}
+-              data-testid={DataTestIdsEnum.mrvEvidenceUriInput}
+-              id={IssueCollectionFieldsEnum.mrvEvidenceUri}
+-              name={IssueCollectionFieldsEnum.mrvEvidenceUri}
+-              onBlur={formik.handleBlur}
+-              onChange={formik.handleChange}
+-              placeholder='ipfs://... or https://...'
+-              value={formik.values[IssueCollectionFieldsEnum.mrvEvidenceUri]}
+-            />
+-            {mrvEvidenceUriHasError && (
+-              <div className='text-red-600 text-sm mt-1'>
+-                {formik.errors[IssueCollectionFieldsEnum.mrvEvidenceUri]}
+-              </div>
+-            )}
+-          </div>
+-        )}
+-        {showBasketFields && (
+-          <div className='flex flex-col'>
+-            <label
+-              htmlFor={IssueCollectionFieldsEnum.basketDescription}
+-              className='block text-sm font-bold mb-2'
+-            >
+-              Basket composition reference:
+-            </label>
+-            <input
+-              className={classNames(
+-                'block w-full p-2 text-sm text-gray-700 placeholder-gray-400 border border-gray-300 rounded',
+-                {
+-                  'border-red-600': basketDescriptionHasError
+-                }
++              {basketDescriptionHasError && (
++                <div className='text-red-600 text-sm mt-1'>
++                  {formik.errors[IssueCollectionFieldsEnum.basketDescription]}
++                </div>
+               )}
+-              data-testid={DataTestIdsEnum.basketDescriptionInput}
+-              id={IssueCollectionFieldsEnum.basketDescription}
+-              name={IssueCollectionFieldsEnum.basketDescription}
+-              onBlur={formik.handleBlur}
+-              onChange={formik.handleChange}
+-              placeholder='Basket policy ID, URI, or composition reference'
+-              value={formik.values[IssueCollectionFieldsEnum.basketDescription]}
+-            />
+-            {basketDescriptionHasError && (
+-              <div className='text-red-600 text-sm mt-1'>
+-                {formik.errors[IssueCollectionFieldsEnum.basketDescription]}
+-              </div>
+-            )}
+-          </div>
+-        )}
+-      </div>
+-      <div className='mt-4 flex flex-col align-middle'>
+-        <Button
+-          className='mt-4 mx-auto rounded-lg bg-blue-600 px-4 py-2 text-white'
+-          data-testid={DataTestIdsEnum.issueCollectionBtn}
+-          disabled={!assetClassificationState.isRegistrySupported}
+-          type='submit'
+-        >
+-          Issue
+-        </Button>
+-        <MxLink
+-          className='block w-full mt-2 px-4 py-2 text-sm text-center text-blue-600'
+-          data-testid={DataTestIdsEnum.cancelBtn}
+-          to={RouteNamesEnum.dashboard}
+-        >
+-          Cancel
+-        </MxLink>
+-      </div>
+-    </form>
++            </div>
++          )}
++        </div>
++        <div className='mt-4 flex flex-col align-middle'>
++          <Button
++            className='mt-4 mx-auto rounded-lg bg-blue-600 px-4 py-2 text-white'
++            data-testid={DataTestIdsEnum.issueCollectionBtn}
++            disabled={!assetClassificationState.isRegistrySupported}
++            type='submit'
++          >
++            Issue
++          </Button>
++          <MxLink
++            className='block w-full mt-2 px-4 py-2 text-sm text-center text-blue-600'
++            data-testid={DataTestIdsEnum.cancelBtn}
++            to={RouteNamesEnum.dashboard}
++          >
++            Cancel
++          </MxLink>
++        </div>
++      </form>
++    </div>
+   );
+ };
+diff --git a/src/pages/IssueCollection/hooks/index.ts b/src/pages/IssueCollection/hooks/index.ts
+index b6fa9d4..5b9f46e 100644
+--- a/src/pages/IssueCollection/hooks/index.ts
++++ b/src/pages/IssueCollection/hooks/index.ts
+@@ -1 +1,2 @@
+ export * from './useIssueCollectionForm';
++
+diff --git a/src/pages/IssueNft/components/IssueNftForm.tsx b/src/pages/IssueNft/components/IssueNftForm.tsx
+index 8f30258..fb3c3e4 100644
+--- a/src/pages/IssueNft/components/IssueNftForm.tsx
++++ b/src/pages/IssueNft/components/IssueNftForm.tsx
+@@ -176,7 +176,7 @@ export const IssueNftForm = () => {
+             placeholder='Enter image URL'
+             value={formik.values[IssueNftFieldsEnum.imageUrl]}
+           />
+-          {collectionHasError && (
++          {imageUrlHasError && (
+             <div
+               className='text-red-600 text-sm mt-1'
+               data-testid={DataTestIdsEnum.imageUrlError}
+diff --git a/src/pages/IssueNft/hooks/useIssueNftForm.ts b/src/pages/IssueNft/hooks/useIssueNftForm.ts
+index 27e32d0..7b524d4 100644
+--- a/src/pages/IssueNft/hooks/useIssueNftForm.ts
++++ b/src/pages/IssueNft/hooks/useIssueNftForm.ts
+@@ -1,4 +1,5 @@
+-import { useEffect, useState } from 'react';
++import { useEffect, useState, useMemo } from 'react';
++import { useNavigate, useSearchParams } from 'react-router-dom';
+ import BigNumber from 'bignumber.js';
+ import { useFormik } from 'formik';
+ import { number, object, string } from 'yup';
+@@ -11,34 +12,43 @@ import {
+ import { useGetAccount, useGetNetworkConfig } from 'lib/sdkDapp';
+ import { CollectionType } from 'lib/sdkDapp';
+ import { useGetCollectionsQuery } from 'redux/endpoints';
++import { RouteNamesEnum } from 'localConstants/routes';
+ import { IssueNftFieldsEnum } from '../types';
+ 
+ export const useIssueNftForm = () => {
++  const navigate = useNavigate();
++  const [searchParams] = useSearchParams();
+   const { address } = useGetAccount();
+   const { sendTransactions } = useSendTransactions();
+-  const { isLoading, data } = useGetCollectionsQuery(address);
++  const { isLoading, data, refetch } = useGetCollectionsQuery(address);
+   const {
+     network: { chainId }
+   } = useGetNetworkConfig();
++
++  useEffect(() => {
++    refetch();
++  }, [refetch]);
+   const [selectedCollection, setSelectedCollection] =
+     useState<CollectionType>();
+ 
+-  const collections =
++  const collections = useMemo(() => 
+     data?.map((collection) => ({
+       label: collection.name,
+       value: collection.collection
+-    })) || [];
++    })) || [], [data]);
+ 
+   const factory = new TokenManagementTransactionsFactory({
+     config: new TransactionsFactoryConfig({ chainID: chainId })
+   });
+ 
++  const initialCollectionParam = searchParams.get('collection') || '';
++
+   const formik = useFormik({
+     initialValues: {
+       [IssueNftFieldsEnum.name]: '',
+       [IssueNftFieldsEnum.quantity]: 1,
+       [IssueNftFieldsEnum.royalties]: 1,
+-      [IssueNftFieldsEnum.collection]: { label: '', value: '' },
++      [IssueNftFieldsEnum.collection]: { label: '', value: initialCollectionParam },
+       [IssueNftFieldsEnum.imageUrl]: ''
+     },
+     validationSchema: object().shape({
+@@ -75,18 +85,47 @@ export const useIssueNftForm = () => {
+       );
+ 
+       await sendTransactions([transaction]);
+-      formik.resetForm();
+     }
+   });
+ 
++  const selectedCollectionValue = formik.values[IssueNftFieldsEnum.collection]?.value;
++
+   useEffect(() => {
+-    const collection = data?.find(
+-      (col) =>
+-        col.collection === formik.values[IssueNftFieldsEnum.collection].value
++    if (!data || !selectedCollectionValue) {
++      setSelectedCollection(undefined);
++      return;
++    }
++
++    const collection = data.find(
++      (col) => col.collection === selectedCollectionValue
+     );
+ 
+     setSelectedCollection(collection);
+-  }, [formik.values[IssueNftFieldsEnum.collection]]);
++
++    if (collection && !formik.values[IssueNftFieldsEnum.collection]?.label) {
++      formik.setFieldValue(IssueNftFieldsEnum.collection, {
++        label: collection.name,
++        value: collection.collection
++      });
++    }
++
++    if (collection) {
++      // The API returns roles assigned to the user on this collection.
++      // Check if it includes 'ESDTRoleNFTCreate' or similar permissions
++      // We also check localStorage in case the user JUST assigned the role and the API is still syncing
++      const recentRoles = JSON.parse(localStorage.getItem('recent_roles_assigned') || '[]');
++      const hasCreateRole = 
++        (collection as any).canCreate || 
++        (collection as any).role?.canCreate ||
++        (collection as any).roles?.includes('ESDTRoleNFTCreate') ||
++        (collection as any).role?.roles?.includes('ESDTRoleNFTCreate') ||
++        recentRoles.includes(collection.collection);
++
++      if (!hasCreateRole) {
++        navigate(`${RouteNamesEnum.assignRoles}?collection=${collection.collection}`);
++      }
++    }
++  }, [selectedCollectionValue, data, navigate]);
+ 
+   return { formik, isLoading, collections, selectedCollection };
+ };
+diff --git a/src/pages/Unlock/Unlock.tsx b/src/pages/Unlock/Unlock.tsx
+index 95a9c9d..0637237 100644
+--- a/src/pages/Unlock/Unlock.tsx
++++ b/src/pages/Unlock/Unlock.tsx
+@@ -26,7 +26,144 @@ export const Unlock = () => {
+       return;
+     }
+ 
++    // The UnlockPanelManager renders a Web Component (mvx-unlock-panel) natively on the document body.
++    // We inject custom CSS into its shadow DOM to make the drawer wider so content fits perfectly.
++    // We also inject the "Create Wallet" and "Recover Wallet" buttons that the UI library left out!
++    //
++    // We use a MutationObserver instead of setInterval to watch for the Web Component to appear.
++    // This is zero-cost until the DOM actually changes, and disconnects as soon as work is done.
++    const tryInject = () => {
++      const unlockPanel = document.querySelector('mvx-unlock-panel');
++      if (!unlockPanel?.shadowRoot) return false;
++
++      if (!unlockPanel.shadowRoot.querySelector('#unlock-overflow-hack')) {
++        const style = document.createElement('style');
++        style.id = 'unlock-overflow-hack';
++        style.innerHTML = `
++          :host {
++            max-width: 100vw !important;
++          }
++        `;
++        unlockPanel.shadowRoot.appendChild(style);
++      }
++
++      // 1. Inject wider drawer CSS
++      const sidePanel = unlockPanel.shadowRoot.querySelector('mvx-side-panel');
++      if (sidePanel?.shadowRoot) {
++        if (!sidePanel.shadowRoot.querySelector('#wider-drawer-hack')) {
++          const style = document.createElement('style');
++          style.id = 'wider-drawer-hack';
++          style.innerHTML = `
++            :host {
++              max-width: 100vw !important;
++            }
++
++            .side-panel-wrapper {
++              max-width: 100vw !important;
++              width: 100vw !important;
++            }
++
++            .side-panel-wrapper .side-panel {
++              opacity: 0 !important;
++              transform: none !important;
++              translate: 0 0 !important;
++              transition-property: opacity !important;
++            }
++
++            .side-panel-wrapper.visible .side-panel,
++            .side-panel-wrapper .side-panel.visible {
++              opacity: 1 !important;
++              transform: none !important;
++              translate: 0 0 !important;
++            }
++
++            @media (min-width: 480px) {
++              .side-panel-wrapper .side-panel {
++                box-sizing: border-box !important;
++                width: min(600px, 90vw) !important;
++                max-width: 90vw !important;
++              }
++            }
++          `;
++          sidePanel.shadowRoot.appendChild(style);
++        }
++
++        unlockPanel.setAttribute('data-overflow-ready', 'true');
++      }
++
++      // 2. Inject Create/Recover Buttons
++      const footer = unlockPanel.shadowRoot.querySelector('mvx-unlock-panel-footer');
++      if (footer && !unlockPanel.shadowRoot.querySelector('#custom-wallet-actions')) {
++        const actionContainer = document.createElement('div');
++        actionContainer.id = 'custom-wallet-actions';
++        actionContainer.style.display = 'flex';
++        actionContainer.style.gap = '16px';
++        actionContainer.style.marginTop = '16px';
++
++        const createBtn = document.createElement('button');
++        createBtn.innerText = 'Create Wallet';
++        createBtn.style.flex = '1';
++        createBtn.style.padding = '12px';
++        createBtn.style.borderRadius = '8px';
++        createBtn.style.backgroundColor = '#23f7dd'; // MultiversX teal
++        createBtn.style.color = '#000';
++        createBtn.style.fontWeight = '600';
++        createBtn.style.border = 'none';
++        createBtn.style.cursor = 'pointer';
++        createBtn.style.pointerEvents = 'auto';
++        createBtn.addEventListener('click', (e) => {
++          e.preventDefault();
++          e.stopPropagation();
++          unlockPanel.remove(); // Force remove the modal
++          window.location.assign('/create');
++        });
++
++        const recoverBtn = document.createElement('button');
++        recoverBtn.innerText = 'Recover Wallet';
++        recoverBtn.style.flex = '1';
++        recoverBtn.style.padding = '12px';
++        recoverBtn.style.borderRadius = '8px';
++        recoverBtn.style.backgroundColor = 'transparent';
++        recoverBtn.style.border = '1px solid #23f7dd';
++        recoverBtn.style.color = '#23f7dd';
++        recoverBtn.style.fontWeight = '600';
++        recoverBtn.style.cursor = 'pointer';
++        recoverBtn.style.fontSize = '14px';
++        recoverBtn.style.pointerEvents = 'auto';
++        recoverBtn.addEventListener('click', (e) => {
++          e.preventDefault();
++          e.stopPropagation();
++          unlockPanel.remove();
++          window.location.assign('/recover');
++        });
++
++        actionContainer.appendChild(createBtn);
++        actionContainer.appendChild(recoverBtn);
++        footer.parentNode?.insertBefore(actionContainer, footer.nextSibling);
++
++        // Both CSS and buttons are injected — we're done, stop observing
++        return true;
++      }
++
++      return false;
++    };
++
++    // Watch before opening the panel so the shadow-DOM styles are injected
++    // before the SDK's first animated frame can create horizontal overflow.
++    // We do NOT disconnect after the first inject because clicking Keystore/PEM
++    // causes the Web Component to re-render its footer, removing our buttons.
++    // The observer stays alive so it can re-inject whenever needed.
++    // The cleanup return function below disconnects it on component unmount.
++    const observer = new MutationObserver(() => {
++      tryInject();
++    });
++
++    observer.observe(document.body, { childList: true, subtree: true });
++
+     handleOpenUnlockPanel();
++    tryInject();
++
++    return () => observer.disconnect();
+   }, [isLoggedIn]);
+ 
+   return null;
+diff --git a/src/pages/index.tsx b/src/pages/index.tsx
+index e2ddc2d..026d84b 100644
+--- a/src/pages/index.tsx
++++ b/src/pages/index.tsx
+@@ -13,3 +13,4 @@ export * from './Send';
+ export * from './SignMessage';
+ export * from './Unlock';
+ export * from './Faucet';
++export * from './AssignRoles';
+diff --git a/src/routes/routes.tsx b/src/routes/routes.tsx
+index d2e1d8b..27fb366 100644
+--- a/src/routes/routes.tsx
++++ b/src/routes/routes.tsx
+@@ -15,7 +15,8 @@ import {
+   SovereignTransfer,
+   RegisterToken,
+   IssueNft,
+-  Faucet
++  Faucet,
++  AssignRoles
+ } from 'pages';
+ import {
+   CreateRecoverRoutes,
+@@ -138,6 +139,15 @@ const routesObject: Partial<
+       </FeaturePageLayout>
+     )
+   },
++  [RouteNamesEnum.assignRoles]: {
++    path: RouteNamesEnum.assignRoles,
++    title: 'Assign Roles',
++    component: () => (
++      <FeaturePageLayout title='Assign Roles'>
++        <AssignRoles />
++      </FeaturePageLayout>
++    )
++  },
+   [HooksPageEnum.login]: {
+     path: HooksPageEnum.login,
+     title: 'Login',
+diff --git a/src/styles/globals.css b/src/styles/globals.css
+index e38b575..080093a 100644
+--- a/src/styles/globals.css
++++ b/src/styles/globals.css
+@@ -4,6 +4,10 @@
+ @tailwind components;
+ @tailwind utilities;
+ 
++mvx-unlock-panel:not([data-overflow-ready='true']) {
++  visibility: hidden;
++}
++
+ @layer utilities {
+   .group:hover .group-hover\:block {
+     display: block;
+@@ -87,8 +91,13 @@
+ 
+ .dapp-core-component__addressTableStyles__ledger-address-table-wrapper {
+   padding: 40px 0 !important;
++  width: 100% !important;
++  max-width: none !important;
++}
++mvx-address-table {
++  width: 100% !important;
++  display: block !important;
+ }
+-
+ .dapp-core-component__main__card-body, .dapp-core-component__dappModalStyles__dappModalBody {
+   padding: 0 !important;
+ }
+@@ -116,10 +125,10 @@
+   top: 0;
+   transition: var(--transition);
+   width: 24px;
++}
+ 
+-  &:hover {
+-    opacity: 0.75;
+-  }
++.password-visibility-toggle:hover {
++  opacity: 0.75;
+ }
+ 
+ .DraggableTags {
+@@ -128,4 +137,4 @@
+   gap: 0.5rem;
+   align-items: center;
+   justify-content: flex-start;
+-}
+\ No newline at end of file
++}
+diff --git a/src/types/index.ts b/src/types/index.ts
+index c7cc60b..97b6906 100644
+--- a/src/types/index.ts
++++ b/src/types/index.ts
+@@ -6,3 +6,4 @@ export * from './transaction.types';
+ export * from './widget.types';
+ export * from './withClassName.types';
+ export * from './providers';
++export * from './websocket';
+diff --git a/src/types/network.ts b/src/types/network.ts
+index 51f6eba..b6af23a 100644
+--- a/src/types/network.ts
++++ b/src/types/network.ts
+@@ -14,6 +14,7 @@ export interface NetworkType {
+   sampleAuthenticatedDomains: string[];
+   sovereignContractAddress: string;
+   walletAddress: string;
++  websocketUrl?: string;
+   hrp?: string;
+ }
+ 
+diff --git a/src/wrappers/AuthRedirectWrapper/AuthRedirectWrapper.tsx b/src/wrappers/AuthRedirectWrapper/AuthRedirectWrapper.tsx
+index 6a951a3..01f3b1a 100644
+--- a/src/wrappers/AuthRedirectWrapper/AuthRedirectWrapper.tsx
++++ b/src/wrappers/AuthRedirectWrapper/AuthRedirectWrapper.tsx
+@@ -31,6 +31,9 @@ export const AuthRedirectWrapper = ({
+     !isLoggedIn &&
+     pathname !== RouteNamesEnum.unlock &&
+     pathname !== RouteNamesEnum.home &&
++    !pathname.includes('/create') &&
++    !pathname.includes('/recover') &&
++    !pathname.includes('/disclaimer') &&
+     requireAuth &&
+     !(pathname.includes('hook') || hook); // Already redirected via HookValiationOutcome
+ 

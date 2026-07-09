@@ -1,0 +1,71 @@
+export const keystoreWalletCollections = [
+  {
+    collection: 'SFT-384108',
+    type: 'SemiFungibleESDT',
+    subType: 'SemiFungibleESDT',
+    name: 'SFT',
+    ticker: 'sov-SFT-384108',
+    owner: 'erd1q4teee5c32dw6dk2wg5hgcr356u0vqlewqjlzhk3d3chtzm2mnvsdmhppa',
+    timestamp: 1729528742,
+    canFreeze: false,
+    canWipe: false,
+    canPause: false,
+    canTransferNftCreateRole: false,
+    canChangeOwner: false,
+    canUpgrade: true,
+    canAddSpecialRoles: true,
+    role: {
+      canCreate: true,
+      canBurn: true,
+      canAddQuantity: true,
+      canUpdateAttributes: false,
+      canAddUri: false,
+      roles: ['ESDTRoleNFTCreate', 'ESDTRoleNFTBurn', 'ESDTRoleNFTAddQuantity']
+    },
+    canTransfer: true,
+    canCreate: true,
+    canBurn: true,
+    canAddQuantity: true,
+    canUpdateAttributes: false,
+    canAddUri: false
+  },
+  {
+    collection: 'NFT-e9be01',
+    type: 'NonFungibleESDT',
+    subType: 'NonFungibleESDTv2',
+    name: 'NFT',
+    ticker: 'sov-NFT-e9be01',
+    owner: 'erd1q4teee5c32dw6dk2wg5hgcr356u0vqlewqjlzhk3d3chtzm2mnvsdmhppa',
+    timestamp: 1729528730,
+    canFreeze: false,
+    canWipe: false,
+    canPause: false,
+    canTransferNftCreateRole: false,
+    canChangeOwner: false,
+    canUpgrade: true,
+    canAddSpecialRoles: true,
+    role: {
+      canCreate: true,
+      canBurn: true,
+      canAddQuantity: false,
+      canUpdateAttributes: true,
+      canAddUri: true,
+      roles: [
+        'ESDTRoleSetNewURI',
+        'ESDTRoleNFTUpdate',
+        'ESDTRoleNFTBurn',
+        'ESDTRoleModifyCreator',
+        'ESDTRoleModifyRoyalties',
+        'ESDTRoleNFTRecreate',
+        'ESDTRoleNFTCreate',
+        'ESDTRoleNFTUpdateAttributes',
+        'ESDTRoleNFTAddURI'
+      ]
+    },
+    canTransfer: true,
+    canCreate: true,
+    canBurn: true,
+    canUpdateAttributes: true,
+    canAddUri: true
+  }
+];
